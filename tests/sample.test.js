@@ -9,13 +9,15 @@ const { loanState, incomeTotalsForYear, computeGoldGain, maturityInfo,
         num, expenseTotal, externalHelpTotal, expenseGroupTotals,
         ledgerNet, ledgerCashback, ledgerTotals,
         findLikelyDuplicateRows } = require("../public/finance-math.js");
+const { computeHomeInsights, computeHomeTotals, computeNetWorthTrend,
+        topSpendingGroups } = require("../public/insights.js");
 
 const SAMPLE = path.join(__dirname, "..", "samples", "demo-finances.json");
 const DB = JSON.parse(fs.readFileSync(SAMPLE, "utf8"));
 
 test("sample: top-level shape has every section the app expects", () => {
   for (const k of ["settings", "income", "expenses", "monthlyInvestments",
-                   "portfolio", "gold", "loans", "goals", "cards", "documents", "ledgers"]) {
+                   "portfolio", "gold", "loans", "goals", "cards", "documents", "ledgers", "snapshots"]) {
     assert.ok(k in DB, `missing section: ${k}`);
   }
   assert.ok(Array.isArray(DB.income.persons) && DB.income.persons.length >= 2, "≥2 earners");
@@ -167,4 +169,31 @@ test("sample: a hand-typed Equity row mirrors the synced demo broker account (do
   const found = findLikelyDuplicateRows([...DB.portfolio, liveKite]);
   assert.equal(found.length, 1, "exactly the one demo duplicate is flagged, no false positives");
   assert.equal(found[0].manualId, "pf09");
+});
+
+test("sample: monthly snapshots drive home trend and month-over-month insight", () => {
+  assert.ok(Array.isArray(DB.snapshots) && DB.snapshots.length >= 2, "≥2 demo snapshots");
+  for (let i = 0; i < DB.snapshots.length; i++) {
+    const s = DB.snapshots[i];
+    assert.match(s.month, /^\d{4}-\d{2}$/, "valid YYYY-MM month");
+    for (const k of ["netWorth", "assets", "liabilities", "inHand", "outflow", "investments", "byGroup"]) {
+      assert.ok(k in s, `snapshot missing ${k}`);
+    }
+    assert.equal(s.netWorth, s.assets - s.liabilities, `${s.month} netWorth = assets - liabilities`);
+    if (i > 0) assert.ok(s.month > DB.snapshots[i - 1].month, "snapshots strictly chronological");
+  }
+  const trend = computeNetWorthTrend(DB.snapshots);
+  assert.equal(trend.hasTrend, true);
+  assert.ok(trend.delta > 0, "demo net worth grows across snapshots");
+  const insights = computeHomeInsights(DB);
+  assert.ok(insights.length >= 1 && insights.length <= 4, "up to 4 home insights generated");
+  const mom = insights.find(c => c.id === "mom-outflow");
+  assert.ok(mom && !mom.isEmpty, "MoM outflow insight active on demo snapshots");
+});
+
+test("sample: spending groups visibly demonstrate top six plus Other", () => {
+  const rows = topSpendingGroups(computeHomeTotals(DB).byGroup, 6);
+  assert.equal(rows.length, 7, "six named groups plus Other");
+  assert.equal(rows[6].label, "Other");
+  assert.ok(rows[6].value > 0, "Other aggregates a real fake-demo expense");
 });

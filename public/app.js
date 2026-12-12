@@ -22,8 +22,9 @@ function migrate() {
   const d = { persons: [], locations: [], currency: "INR", locale: "en-IN", appName: "Family Finance" };
   for (const k in d) if (DB.settings[k] === undefined) DB.settings[k] = d[k];
   DB.income = DB.income || { persons: [] };
-  for (const k of ["expenses","monthlyInvestments","portfolio","gold","loans","goals","cards","documents","ledgers"])
-    DB[k] = DB[k] || [];
+  for (const k of ["expenses","monthlyInvestments","portfolio","gold","loans","goals","cards","documents","ledgers","snapshots"])
+    DB[k] = Array.isArray(DB[k]) ? DB[k] : [];
+  DB.settings.homeWidgets = normalizeHomeWidgets(DB.settings.homeWidgets);
 
   /* ---- predefined value lists (seeded once from existing data) ---- */
   DB.settings.predefined = DB.settings.predefined || {};
@@ -154,10 +155,12 @@ function save(immediate) {
 async function doSave() {
   try {
     if (!dataRevision) throw new Error("Data version unavailable; reload before saving");
+    const snapRes = recordMonthlySnapshot(DB.snapshots, DB, new Date(), MAX_SNAPSHOTS);
+    const payload = snapRes.appended ? { ...DB, snapshots: snapRes.snapshots } : DB;
     const r = await fetch("/api/data", {
       method: "PUT",
       headers: { "Content-Type": "application/json", "If-Match": dataRevision },
-      body: JSON.stringify(DB)
+      body: JSON.stringify(payload)
     });
     const j = await r.json();
     if (!r.ok) {
@@ -167,9 +170,11 @@ async function doSave() {
     }
     dataRevision = r.headers.get("ETag");
     if (!dataRevision) throw new Error("Server did not return a data version");
+    if (snapRes.appended) DB.snapshots = snapRes.snapshots;
     DB.settings.lastUpdated = j.lastUpdated;
     setSaveStatus("saved");
     el("#lastUpdated").textContent = "Updated " + fmtDateTime(j.lastUpdated);
+    if (snapRes.appended && currentPage === "dashboard") render();
   } catch (e) {
     setSaveStatus("error");
     toast("Save failed: " + e.message, true);
@@ -445,14 +450,21 @@ function pageHead(title, sub, actionsHTML) {
 }
 
 /* ================= shared chart helpers ================= */
-const PALETTE = ["#2456e6","#12a06b","#e6a323","#d6493f","#7a4fd6","#1799c6","#c64f9b","#5b7a99","#8aa632","#d97742"];
+const PALETTE = [
+  "var(--chart-1)","var(--chart-2)","var(--chart-3)","var(--chart-4)","var(--chart-5)",
+  "var(--chart-6)","var(--chart-7)","var(--chart-8)","var(--chart-9)","var(--chart-10)"
+];
+const HOME_PALETTE = [
+  "var(--home-chart-1)","var(--home-chart-2)","var(--home-chart-3)",
+  "var(--home-chart-4)","var(--home-chart-5)","var(--home-chart-6)"
+];
 function barChart(items, opts) {
   const max = Math.max(...items.map(i => i.value), 1);
   return items.map((i, ix) => `
     <div class="bar-row">
       <div class="bar-label" title="${esc(i.label)}">${esc(i.label)}</div>
       <div class="bar-track"><div class="bar-fill" style="width:${(i.value / max * 100).toFixed(1)}%;background:${i.color || PALETTE[ix % PALETTE.length]}"></div></div>
-      <div class="bar-val">${(opts && opts.fmt ? opts.fmt : fmtMoney)(i.value)}</div>
+      <div class="bar-val">${esc((opts && opts.fmt ? opts.fmt : fmtMoney)(i.value))}</div>
     </div>`).join("") || '<div class="empty">No data</div>';
 }
 function donutChart(items, size) {
@@ -468,9 +480,9 @@ function donutChart(items, size) {
     off += dash;
     return s;
   }).join("");
-  const legend = items.map((i, ix) => `<span><i class="dot" style="background:${i.color || PALETTE[ix % PALETTE.length]}"></i>${esc(i.label)} <b>${fmtPct(i.value / total)}</b></span>`).join("");
+  const legend = items.map((i, ix) => `<span><i class="dot" style="background:${i.color || PALETTE[ix % PALETTE.length]}"></i>${esc(i.label)} <b>${esc(fmtPct(i.value / total))}</b></span>`).join("");
   return `<div class="donut-wrap"><svg width="${size}" height="${size}">${segs}
-    <text x="${c}" y="${c - 3}" text-anchor="middle" font-size="15" font-weight="700" fill="var(--ink)">${fmtMoney(total, true)}</text>
+    <text x="${c}" y="${c - 3}" text-anchor="middle" font-size="15" font-weight="700" fill="var(--ink)">${esc(fmtMoney(total, true))}</text>
     <text x="${c}" y="${c + 14}" text-anchor="middle" font-size="10.5" fill="var(--muted)">total</text></svg>
     <div class="legend" style="flex-direction:column;align-items:flex-start">${legend}</div></div>`;
 }
@@ -634,189 +646,288 @@ function portfolioTotals() {
 function goldTotal() { return DB.gold.reduce((s, g) => s + num(g.grams) * num(g.perGramValue), 0); }
 function liabilitiesTotal() { return activeLoans().reduce((s, L) => s + loanState(L).balance, 0); }
 
-/* ================= DASHBOARD ================= */
-PAGES.dashboard = () => {
-  const pt = portfolioTotals(), gold = goldTotal(), liab = liabilitiesTotal();
-  const gg = goldGain();
-  const assets = pt.cur + gold, net = assets - liab;
+/* ================= DASHBOARD (Fold-inspired home) ================= */
+function renderNetWorthTrendSVG(trend) {
+  const pts = trend.points;
+  const W = 640, H = 190, padL = 62, padR = 20, padT = 18, padB = 34;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const min = trend.min, max = trend.max;
+  const span = max - min;
+  const yMin = span > 0 ? min - span * 0.12 : min - 1000;
+  const yMax = span > 0 ? max + span * 0.12 : max + 1000;
+  const ySpan = (yMax - yMin) || 1;
+  const xAt = i => padL + (pts.length > 1 ? (i / (pts.length - 1)) * plotW : plotW / 2);
+  const yAt = v => padT + plotH - ((num(v) - yMin) / ySpan) * plotH;
 
-  /* ---- cashflow ---- */
-  const inHand = totalInHand();
-  const pureExp = pureExpenses();
-  const outsideHelp = outsideHelpTotal();
-  const groupMeta = expenseGroupMeta();
-  const emiTotal = activeLoans().reduce((s, L) => s + loanState(L).emi, 0);
-  const invInHand = DB.monthlyInvestments.filter(i => (i.deductedFrom || "IN HAND") === "IN HAND").reduce((s, i) => s + num(i.amount), 0);
-  const outflow = pureExp + emiTotal + invInHand;
-  const surplus = inHand - outflow;
-  const savingsRate = inHand > 0 ? (invInHand + surplus) / inHand : 0;
-  const withHelp = withExternalHelpSummary({
-    inHand,
-    expenses: pureExp,
-    totalOutflow: outflow,
-    outsideHelp,
-    investments: invInHand,
-  });
-  const gaugeColor = savingsRate >= 0.2 ? "var(--green)" : savingsRate >= 0 ? "var(--amber)" : "var(--red)";
+  const coords = pts.map((s, i) => [xAt(i), yAt(s.netWorth), s]);
+  const curve = coords.slice(1).map(([x, y], i) => {
+    const [px, py] = coords[i];
+    const midX = (px + x) / 2;
+    return `C ${midX.toFixed(1)} ${py.toFixed(1)}, ${midX.toFixed(1)} ${y.toFixed(1)}, ${x.toFixed(1)} ${y.toFixed(1)}`;
+  }).join(" ");
+  const firstX = coords[0][0].toFixed(1), firstY = coords[0][1].toFixed(1);
+  const lastX = coords[coords.length - 1][0].toFixed(1);
+  const baseY = (padT + plotH).toFixed(1);
+  const linePath = `M ${firstX} ${firstY} ${curve}`;
+  const areaPath = `M ${firstX} ${baseY} L ${firstX} ${firstY} ${curve} L ${lastX} ${baseY} Z`;
+  const gridVals = [yMax, (yMax + yMin) / 2, yMin];
+  const grid = gridVals.map(v => {
+    const y = yAt(v).toFixed(1);
+    return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--line)" stroke-dasharray="3 4"/>` +
+      `<text x="${padL - 8}" y="${Number(y) + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${esc(fmtMoney(v, true))}</text>`;
+  }).join("");
+  const step = pts.length <= 6 ? 1 : Math.ceil(pts.length / 6);
+  const xLabels = coords.filter((_, i) => i === 0 || i === coords.length - 1 || i % step === 0)
+    .map(([x, , s]) => `<text x="${x.toFixed(1)}" y="${H - 10}" text-anchor="middle" font-size="11" fill="var(--muted)">${esc(s.month)}</text>`)
+    .join("");
+  const dots = coords.map(([x, y, s]) =>
+    `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.2" fill="var(--panel)" stroke="var(--accent)" stroke-width="2.5">` +
+    `<title>${esc(s.month)}: ${esc(fmtMoney(s.netWorth))}</title></circle>`).join("");
 
-  const allocSegs = [
-    { label: "Living expenses", value: pureExp, color: "#d6493f" },
-    { label: "Loan EMIs", value: emiTotal, color: "#e6a323" },
-    { label: "Investments", value: invInHand, color: "#2456e6" },
-    { label: "Surplus", value: Math.max(0, surplus), color: "#12a06b" },
-  ];
-  const allocTotal = Math.max(inHand, outflow) || 1;
+  return `<div class="home-trend-wrap"><svg class="home-trend-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Net worth trend chart">
+    ${grid}
+    <path d="${areaPath}" fill="var(--accent-soft)" fill-opacity="0.55"/>
+    <path d="${linePath}" fill="none" stroke="var(--accent)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    ${dots}
+    ${xLabels}
+  </svg></div>`;
+}
 
-  // spend by section (expense groups, no EMI)
-  const byGroup = expenseGroupTotals(DB.expenses, groupMeta);
-  const groupItems = Object.entries(byGroup).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1])
-    .map(([label, value], ix) => ({ label, value, color: PALETTE[ix % PALETTE.length] }));
-
-  // monthly outflow by group (expenses + EMIs) — bar
-  const grp = { ...byGroup };
-  if (emiTotal) grp["Loan EMIs"] = (grp["Loan EMIs"] || 0) + emiTotal;
-  const grpItems = Object.entries(grp).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([label, value]) => ({ label, value }));
-
-  // monthly investment mix donut (all monthly investments by instrument)
-  const investByGroup = {};
-  DB.monthlyInvestments.forEach(i => { const k = i.category || "Other"; investByGroup[k] = (investByGroup[k] || 0) + num(i.amount); });
-  const investItems = Object.entries(investByGroup).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([label, value]) => ({ label, value }));
-
-  /* ---- net worth & assets ---- */
-  const alloc = {};
-  DB.portfolio.forEach(p => { const k = p.subCategory || "Other"; alloc[k] = (alloc[k] || 0) + num(p.currentValue); });
-  if (gold) alloc["Physical Gold"] = (alloc["Physical Gold"] || 0) + gold;
-  const allocItems = Object.entries(alloc).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([label, value]) => ({ label, value }));
-
-  const TYPE_MAP = { "Equity": "Equity", "Debt": "Debt/Fixed", "Fixed": "Debt/Fixed", "Real estate": "Real Estate",
-    "Liquidity": "Liquid", "Gold": "Gold", "Other": "Other" };
-  const byType = {};
-  DB.portfolio.forEach(p => { const k = TYPE_MAP[p.subCategory] || "Other"; byType[k] = (byType[k] || 0) + num(p.currentValue); });
-  if (gold) byType["Gold"] = (byType["Gold"] || 0) + gold;
-  const byTypeItems = Object.entries(byType).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([label, value]) => ({ label, value }));
-
-  const goalsOpen = DB.goals.filter(g => !g.fulfilled);
-
-  // net worth segmented bar: Assets = Net Worth + Liabilities
-  const nwSVG = (() => {
-    const W = 420, H = 80, pad = 12, barY = 22, barH = 30, rx = 7;
-    const usable = W - pad * 2;
-
-    if (net >= 0) {
-      const scale = assets > 0 ? usable / assets : 1;
-      const nwW = Math.max(0, net * scale);
-      const lW  = Math.max(0, liab * scale);
-      const nwLX = pad + Math.min(nwW, usable) / 2;
-      const lLX  = pad + nwW + lW / 2;
-      return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;max-width:${W}px;display:block;margin-top:8px">
-        <text x="${W/2}" y="13" text-anchor="middle" font-size="10" fill="var(--muted)">Total Assets · ${fmtMoney(assets, true)}</text>
-        <defs><clipPath id="nwBarClip"><rect x="${pad}" y="${barY}" width="${usable}" height="${barH}" rx="${rx}"/></clipPath></defs>
-        <rect x="${pad}" y="${barY}" width="${usable}" height="${barH}" rx="${rx}" fill="var(--green-soft)"/>
-        <rect x="${pad}" y="${barY}" width="${nwW}" height="${barH}" fill="var(--accent)" clip-path="url(#nwBarClip)"/>
-        ${liab > 0 ? `<rect x="${pad + nwW}" y="${barY}" width="${lW}" height="${barH}" fill="var(--red)" clip-path="url(#nwBarClip)"/>` : ""}
-        ${liab > 0 ? `<line x1="${pad + nwW}" y1="${barY}" x2="${pad + nwW}" y2="${barY + barH}" stroke="white" stroke-width="2"/>` : ""}
-        <text x="${nwLX}" y="${barY + barH + 16}" text-anchor="middle" font-size="10" font-weight="600" fill="var(--accent)">Net Worth · ${fmtMoney(net, true)}</text>
-        ${liab > 0 ? `<text x="${lLX}" y="${barY + barH + 16}" text-anchor="middle" font-size="10" font-weight="600" fill="var(--red)">Liabilities · ${fmtMoney(liab, true)}</text>` : ""}
-      </svg>`;
+function renderHomeWidget(id, totals) {
+  if (id === "netWorthTrend") {
+    const trend = computeNetWorthTrend(DB.snapshots);
+    let changeChip = "";
+    let chart = "";
+    if (!trend.hasTrend) {
+      const single = trend.latest
+        ? `<span>Latest snapshot: <b>${esc(trend.latest.month)}</b> · ${esc(fmtMoney(trend.latest.netWorth))}</span>`
+        : "";
+      changeChip = `<span class="chip gray">${trend.count}/2 months</span>`;
+      chart = `<div class="home-trend-empty">
+        <span>Save changes in two calendar months to build the trend.</span>
+        ${single}
+        <button class="home-link-btn" onclick="navigate('portfolio')">Add a holding →</button>
+      </div>`;
     } else {
-      // liab > assets — negative net worth; scale to liabilities
-      const scale = liab > 0 ? usable / liab : 1;
-      const aW = Math.max(0, assets * scale);
-      const excessW = usable - aW;
-      return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;max-width:${W}px;display:block;margin-top:8px">
-        <text x="${W/2}" y="13" text-anchor="middle" font-size="10" fill="var(--red)">Net Worth · ${fmtMoney(net, true)}</text>
-        <defs><clipPath id="nwBarClip"><rect x="${pad}" y="${barY}" width="${usable}" height="${barH}" rx="${rx}"/></clipPath></defs>
-        <rect x="${pad}" y="${barY}" width="${usable}" height="${barH}" rx="${rx}" fill="var(--red-soft)"/>
-        <rect x="${pad}" y="${barY}" width="${aW}" height="${barH}" fill="var(--green)" clip-path="url(#nwBarClip)"/>
-        <line x1="${pad + aW}" y1="${barY}" x2="${pad + aW}" y2="${barY + barH}" stroke="white" stroke-width="2"/>
-        <text x="${pad + aW / 2}" y="${barY + barH + 16}" text-anchor="middle" font-size="10" font-weight="600" fill="var(--green)">Assets · ${fmtMoney(assets, true)}</text>
-        <text x="${pad + aW + excessW / 2}" y="${barY + barH + 16}" text-anchor="middle" font-size="10" font-weight="600" fill="var(--red)">Excess Debt · ${fmtMoney(liab - assets, true)}</text>
-      </svg>`;
+      const pos = trend.delta >= 0;
+      const pctText = trend.pct !== null ? ` (${pos ? "+" : "-"}${fmtPct(Math.abs(trend.pct))})` : "";
+      const deltaText = hideValues ? fmtMoney(0) : `${pos ? "+" : "-"}${fmtMoney(Math.abs(trend.delta))}${pctText}`;
+      changeChip = `<span class="chip ${pos ? "green" : "red"}">${esc(deltaText)} MoM</span>`;
+      chart = renderNetWorthTrendSVG(trend);
     }
-  })();
+    return `<section class="home-widget home-hero" data-widget="netWorthTrend">
+      <div class="home-widget-head"><h2>Net worth</h2>${changeChip}</div>
+      <div class="home-hero-value">${esc(fmtMoney(totals.netWorth))}</div>
+      <div class="home-hero-sub">${esc(fmtMoney(totals.assets))} assets · ${esc(fmtMoney(totals.liabilities))} liabilities</div>
+      ${chart}
+    </section>`;
+  }
 
-  return pageHead(esc(DB.settings.appName || "Family Finance"),
-      "Snapshot of your family's money — " + fmtDate(new Date().toISOString())) + `
-
-  <div class="grid kpis">
-    <div class="kpi"><div class="label">Net Worth</div><div class="value ${net >= 0 ? "pos" : "neg"}">${fmtMoney(net)}</div>
-      <div class="delta muted">${fmtMoney(assets)} assets − ${fmtMoney(liab)} debt</div></div>
-    <div class="kpi"><div class="label">Monthly In-Hand</div><div class="value">${fmtMoney(inHand)}</div></div>
-    <div class="kpi"><div class="label">Monthly Outflow</div><div class="value">${fmtMoney(outflow)}</div>
-      <div class="delta muted">incl. EMIs &amp; investments</div></div>
-    <div class="kpi"><div class="label">Monthly Surplus</div><div class="value ${surplus >= 0 ? "pos" : "neg"}">${fmtMoney(surplus)}</div>
-      <div class="delta muted">${surplus < 0 ? "overspending in-hand" : "after all outflow"}</div></div>
-    <div class="kpi"><div class="label">Savings Rate</div><div class="value ${savingsRate >= 0 ? "pos" : "neg"}">${fmtPct(savingsRate)}</div>
-      <div class="delta muted">invested + surplus vs in-hand</div></div>
-  </div>
-
-  <div class="section-title">Monthly Cashflow</div>
-  <div class="panel"><h2>Where Your In-Hand Goes</h2>
-    <div class="grid two-col" style="align-items:center">
-      <div>${stackedBar(allocSegs, { total: allocTotal })}
-        ${surplus < 0 ? `<p class="small neg mt">⚠ Outflow exceeds in-hand by ${fmtMoney(-surplus)}.</p>` : ""}</div>
-      <div style="text-align:center">${gaugeArc(savingsRate, fmtPct(savingsRate), "of in-hand kept", gaugeColor)}
-        <div class="small muted" style="margin-top:4px">Investments + surplus vs in-hand income</div></div>
-    </div>
-  </div>
-  ${externalHelpComparisonCard(withHelp)}
-  <div class="grid two-col">
-    <div class="panel"><h2>Spend by Section</h2>${groupItems.length ? donutChart(groupItems) : '<div class="empty">No expenses yet</div>'}</div>
-    <div class="panel"><h2>Monthly Investment Mix</h2>${investItems.length ? donutChart(investItems) : '<div class="empty">No investments yet</div>'}</div>
-  </div>
-  <div class="panel"><h2>Monthly Outflow by Group</h2>${barChart(grpItems)}</div>
-
-  <div class="section-title">Net Worth &amp; Assets</div>
-  <div class="panel">
-    <h2>Assets · Liabilities · Net Worth</h2>
-    <div class="grid kpis" style="margin-bottom:12px">
-      <div class="kpi"><div class="label">Total Assets</div><div class="value pos">${fmtMoney(assets)}</div>
-        <div class="delta muted">portfolio + gold</div></div>
-      ${byTypeItems.map(t => `<div class="kpi"><div class="label">${esc(t.label)}</div>
-        <div class="value">${fmtMoney(t.value)}</div>
-        <div class="delta muted">${fmtPct(t.value / (assets || 1))} of assets</div></div>`).join("")}
-      <div class="kpi"><div class="label">Total Liabilities</div><div class="value ${liab ? "neg" : ""}">${fmtMoney(liab)}</div>
-        <div class="delta muted">${activeLoans().length} active loan(s)</div></div>
-    </div>
-    ${nwSVG}
-  </div>
-  <div class="grid two-col">
-    <div class="panel"><h2>Asset Allocation</h2>${allocItems.length ? donutChart(allocItems) : '<div class="empty">No holdings yet</div>'}</div>
-    <div class="panel"><h2>Investment Performance</h2>
-      <div class="grid kpis" style="margin-bottom:0">
-        <div class="kpi"><div class="label">Portfolio Invested</div><div class="value">${fmtMoney(pt.inv)}</div></div>
-        <div class="kpi"><div class="label">Portfolio Value</div><div class="value">${fmtMoney(pt.cur)}</div></div>
-        <div class="kpi"><div class="label">Portfolio Gain</div><div class="value ${pt.cur - pt.inv >= 0 ? "pos" : "neg"}">${fmtMoney(pt.cur - pt.inv)}</div>
-          <div class="delta muted">${pt.inv ? fmtPct((pt.cur - pt.inv) / pt.inv) + " overall" : ""}</div></div>
-        <div class="kpi"><div class="label">Gold Value</div><div class="value">${fmtMoney(gold)}</div>
-          <div class="delta muted">${fmtNum(DB.gold.reduce((s, g) => s + num(g.grams), 0))} g</div></div>
-        ${gg.inv > 0 ? `<div class="kpi"><div class="label">Gold Gain</div><div class="value ${gg.gain >= 0 ? "pos" : "neg"}">${fmtMoney(gg.gain)}</div>
-          <div class="delta muted">${fmtPct(gg.gain / gg.inv)} on ${fmtMoney(gg.inv)} invested</div></div>` : ""}
+  if (id === "monthlyCashflow") {
+    const rows = [
+      ["In-hand", totals.inHand],
+      ["Spent", totals.spent],
+      ["Invested", totals.invInHand],
+      ["Left", totals.surplus],
+    ];
+    return `<section class="home-widget home-month" data-widget="monthlyCashflow">
+      <div class="home-widget-head"><h2>This month</h2><span class="small muted">Recurring plan</span></div>
+      <div class="home-cashflow-rows">
+        ${rows.map(([label, value]) => `<div class="home-cashflow-row ${label === "Left" ? "total" : ""}">
+          <span>${label}</span><b class="${label === "Left" ? (value >= 0 ? "pos" : "neg") : ""}">${esc(fmtMoney(value))}</b>
+        </div>`).join("")}
       </div>
-    </div>
-  </div>
+      <div class="home-card-foot">
+        <button class="home-link-btn" onclick="navigate('income')">Income →</button>
+        <button class="home-link-btn" onclick="navigate('expenses')">Expenses →</button>
+      </div>
+    </section>`;
+  }
 
-  <div class="section-title">Loans &amp; Goals</div>
-  <div class="grid two-col">
-    <div class="panel"><h2>Active Loans</h2>${(() => {
-      const paged = pagedRows("dash:loans", activeLoans(), L => {
-        const st = loanState(L);
-        const pct = num(L.principal) ? st.paidPrincipal / num(L.principal) : 0;
-        return `<div class="mb"><div style="display:flex;justify-content:space-between;font-size:13.5px">
-          <b>${esc(L.name)}</b><span>${fmtMoney(st.balance)} left · EMI ${fmtMoney(st.emi)}</span></div>
-          <div class="progress"><i style="width:${(pct * 100).toFixed(1)}%"></i></div>
-          <div class="small muted">${st.paidMonths}/${st.sched.rows.length} months · ${fmtPct(pct)} principal repaid</div></div>`;
-      });
-      return (paged.html || '<div class="empty">No active loans 🎉</div>') + paged.footer;
-    })()}</div>
-    <div class="panel"><h2>Upcoming Goals</h2>${(() => {
-      if (!goalsOpen.length) return '<div class="empty">No open goals</div>';
-      const sorted = goalsOpen.sort((a, b) => new Date(a.estimatedDate || "2999") - new Date(b.estimatedDate || "2999"));
-      const paged = pagedRows("dash:goals", sorted, g => `<tr><td>${esc(g.name)} <span class="chip gray">${esc(g.type || "")}</span></td>
-            <td class="num">${fmtMoney(num(g.currentMarketValue || g.value))}</td><td>${fmtDate(g.estimatedDate)}</td></tr>`);
-      return `<div class="table-wrap"><table><thead><tr><th>Goal</th><th class="num">Value</th><th>Target</th></tr></thead><tbody>${paged.html}</tbody></table></div>${paged.footer}`;
-    })()}</div>
-  </div>`;
+  if (id === "assetAllocation") {
+    const allocItems = computeAssetAllocation(DB)
+      .map((item, ix) => ({ ...item, color: HOME_PALETTE[ix % HOME_PALETTE.length] }));
+    const body = allocItems.length
+      ? donutChart(allocItems)
+      : `<div class="home-empty-card"><div>No portfolio holdings or gold recorded yet.</div>
+          <button class="btn small secondary" onclick="navigate('portfolio')">+ Add Holding</button></div>`;
+    return `<section class="home-widget" data-widget="assetAllocation">
+      <div class="home-widget-head"><h2>Allocation</h2>
+        <div class="home-widget-meta"><span>${esc(fmtMoney(totals.assets))}</span>
+          <button class="home-link-btn" onclick="navigate('portfolio')">Portfolio →</button></div></div>
+      ${body}
+    </section>`;
+  }
+
+  if (id === "spendBySection") {
+    const groupItems = topSpendingGroups(totals.byGroup, 6)
+      .map(item => ({ ...item, color: "var(--accent)" }));
+    const helpNote = totals.outsideHelp > 0
+      ? `<div class="small muted">External help of ${esc(fmtMoney(totals.outsideHelp))}/mo tracked separately in Expenses.</div>`
+      : "";
+    const body = groupItems.length
+      ? barChart(groupItems) + helpNote
+      : `<div class="home-empty-card"><div>No monthly expenses recorded yet.</div>
+          <button class="btn small secondary" onclick="navigate('expenses')">+ Add Expense</button></div>`;
+    return `<section class="home-widget" data-widget="spendBySection">
+      <div class="home-widget-head"><h2>Spending by group</h2>
+        <div class="home-widget-meta"><span>${esc(fmtMoney(totals.pureExpenses))}/mo</span>
+          <button class="home-link-btn" onclick="navigate('expenses')">Expenses →</button></div></div>
+      ${body}
+    </section>`;
+  }
+
+  if (id === "insights") {
+    const cards = computeHomeInsights(DB, {
+      formatMoney: value => fmtMoney(value),
+      formatPct: value => fmtPct(value),
+      hideValues,
+    });
+    const body = cards.length
+      ? `<div class="home-insights-grid">${cards.map(ins => `
+          <article class="home-insight" data-insight="${esc(ins.id)}">
+            <p>${esc(ins.headline || ins.explanation)}</p>
+            <strong>${esc(ins.number)}</strong>
+          </article>`).join("")}</div>`
+      : `<div class="home-empty-card"><div>Add income or expenses to unlock local insights.</div>
+          <button class="btn small secondary" onclick="navigate('income')">+ Add Income</button></div>`;
+    return `<section class="home-widget" data-widget="insights">
+      <div class="home-widget-head"><h2>Insights</h2><span class="small muted">From your local numbers</span></div>
+      ${body}
+    </section>`;
+  }
+
+  if (id === "goalsProgress") {
+    const { goals, doneCount, openGoals, completionRate, openTarget } = computeGoalsProgress(DB);
+    let body;
+    if (!goals.length) {
+      body = `<div class="home-empty-card"><div>No goals planned yet.</div>
+        <button class="btn small secondary" onclick="navigate('goals')">+ Add Goal</button></div>`;
+    } else {
+      const rows = openGoals.slice(0, 5).map(g => {
+        const val = num(g.currentMarketValue || g.value);
+        return `<div class="home-goal-row">
+          <div class="home-goal-top"><b>${esc(g.name)}</b><span>${esc(fmtMoney(val))}</span></div>
+          <div class="home-goal-sub"><span>${esc(g.type || "Goal")}${num(g.loanAmount) ? " · loan-backed" : " · cash"}</span>
+            <span>${g.estimatedDate ? "Target " + fmtDate(g.estimatedDate) : "No target date"}</span></div>
+        </div>`;
+      }).join("");
+      const more = openGoals.length > 5
+        ? `<div class="small muted">+ ${openGoals.length - 5} more open goal(s) in Goals</div>` : "";
+      body = `<div>
+          <div class="home-goal-sub" style="margin-bottom:6px"><span><b>${doneCount}</b> of <b>${goals.length}</b> fulfilled</span>
+            <span>${openGoals.length ? esc(fmtMoney(openTarget)) + " ahead" : "All funded"}</span></div>
+          <div class="progress" style="margin-top:0;margin-bottom:8px"><i style="width:${(completionRate * 100).toFixed(1)}%"></i></div>
+        </div>
+        ${rows || '<div class="small pos">Every recorded goal is marked fulfilled.</div>'}
+        ${more}`;
+    }
+    return `<section class="home-widget" data-widget="goalsProgress">
+      <div class="home-widget-head"><h2>Goals progress</h2>
+        <div class="home-widget-meta"><span class="chip ${openGoals.length ? "amber" : "green"}">${openGoals.length ? openGoals.length + " open" : "All funded"}</span>
+          <button class="home-link-btn" onclick="navigate('goals')">Goals →</button></div></div>
+      ${body}
+    </section>`;
+  }
+  return "";
+}
+
+function customizeHomeWidgets() {
+  const metaById = Object.fromEntries(HOME_WIDGET_META.map(m => [m.id, m]));
+  let draft = normalizeHomeWidgets(DB.settings.homeWidgets).map(w => ({ ...w }));
+
+  const drawList = ov => {
+    const host = el("#hwList", ov);
+    host.innerHTML = draft.map((w, idx) => {
+      const meta = metaById[w.id] || { label: w.id, description: "" };
+      return `<div class="hw-row" data-id="${esc(w.id)}">
+        <label>
+          <input type="checkbox" data-idx="${idx}" ${w.visible ? "checked" : ""}>
+          <span class="hw-row-text"><b>${esc(meta.label)}</b><span>${esc(meta.description)}</span></span>
+        </label>
+        <div class="hw-order">
+          <button type="button" class="btn ghost small" data-move="${idx}" data-dir="-1" ${idx === 0 ? "disabled" : ""} aria-label="Move ${esc(meta.label)} up">↑</button>
+          <button type="button" class="btn ghost small" data-move="${idx}" data-dir="1" ${idx === draft.length - 1 ? "disabled" : ""} aria-label="Move ${esc(meta.label)} down">↓</button>
+        </div>
+      </div>`;
+    }).join("");
+    els('input[type="checkbox"]', host).forEach(cb => {
+      cb.onchange = () => { draft[Number(cb.dataset.idx)].visible = cb.checked; };
+    });
+    els('[data-move]', host).forEach(btn => {
+      btn.onclick = () => {
+        const i = Number(btn.dataset.move), dir = Number(btn.dataset.dir), j = i + dir;
+        if (j < 0 || j >= draft.length) return;
+        const tmp = draft[i]; draft[i] = draft[j]; draft[j] = tmp;
+        drawList(ov);
+      };
+    });
+  };
+
+  const ov = openModal(`
+    <h3>Customize Home Widgets</h3>
+    <p class="muted small mb">Choose which widgets appear on Home and adjust their order.</p>
+    <div id="hwList" class="hw-list"></div>
+    <div class="modal-actions" style="justify-content:space-between">
+      <button type="button" class="btn ghost small" id="hwReset">Reset defaults</button>
+      <div style="display:flex;gap:10px">
+        <button type="button" class="btn ghost" onclick="closeModal()">Cancel</button>
+        <button type="button" class="btn" id="hwSave">Save</button>
+      </div>
+    </div>`);
+  drawList(ov);
+  el("#hwReset", ov).onclick = () => {
+    draft = normalizeHomeWidgets([]);
+    drawList(ov);
+  };
+  el("#hwSave", ov).onclick = () => {
+    DB.settings.homeWidgets = draft.map(w => ({ id: w.id, visible: Boolean(w.visible) }));
+    closeModal();
+    save();
+    render();
+  };
+}
+
+PAGES.dashboard = () => {
+  const totals = computeHomeTotals(DB);
+  const widgets = normalizeHomeWidgets(DB.settings.homeWidgets).filter(w => w.visible);
+  const hasAnyData = totals.inHand > 0 || totals.outflow > 0 || totals.assets > 0 || totals.liabilities > 0 || DB.goals.length > 0;
+
+  const emptyOnboarding = !hasAnyData ? `<div class="home-empty-card">
+    <div>Start by adding your income, monthly expenses, or holdings — insights and charts update automatically.</div>
+    <div class="home-empty-actions">
+      <button class="btn small secondary" onclick="navigate('income')">+ Add Income</button>
+      <button class="btn small secondary" onclick="navigate('expenses')">+ Add Expense</button>
+      <button class="btn small secondary" onclick="navigate('portfolio')">+ Add Holding</button>
+    </div>
+  </div>` : "";
+
+  const widgetsHTML = widgets.length
+    ? `<div class="home-dashboard-grid">${widgets.map(w => renderHomeWidget(w.id, totals)).join("")}</div>`
+    : `<div class="home-empty-card"><div>All home widgets are hidden.</div>
+        <button class="btn small secondary" onclick="customizeHomeWidgets()">Customize widgets</button></div>`;
+
+  const now = new Date();
+  const hour = now.getHours();
+  const greeting = hour < 12 ? "Good morning" : (hour < 18 ? "Good afternoon" : "Good evening");
+  let today;
+  try {
+    today = new Intl.DateTimeFormat(DB.settings.locale || "en-IN", {
+      weekday: "long", day: "numeric", month: "long",
+    }).format(now);
+  } catch (_) {
+    today = new Intl.DateTimeFormat("en-IN", {
+      weekday: "long", day: "numeric", month: "long",
+    }).format(now);
+  }
+
+  return pageHead(greeting,
+      esc(today),
+      `<button class="btn secondary" onclick="customizeHomeWidgets()">Customize</button>`) +
+    `<div class="home-shell">
+      ${emptyOnboarding}
+      ${widgetsHTML}
+    </div>`;
 };
 
 /* ================= INCOME ================= */
@@ -2782,7 +2893,7 @@ function wipeData() {
   confirmModal("Erase ALL data? A dated backup will remain in data/backups/.", () => {
     const name = DB.settings.appName;
     DB = { schemaVersion: 1, settings: { appName: name, currency: "INR", locale: "en-IN", persons: [], locations: [] },
-      income: { persons: [] }, expenses: [], monthlyInvestments: [], portfolio: [], gold: [], loans: [], goals: [], cards: [], documents: [] };
+      income: { persons: [] }, expenses: [], monthlyInvestments: [], portfolio: [], gold: [], loans: [], goals: [], cards: [], documents: [], snapshots: [] };
     migrate(); save(true); render();
   });
 }

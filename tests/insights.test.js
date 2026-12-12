@@ -1,0 +1,311 @@
+/* Unit tests for home-screen insights, widget config, and monthly snapshots.
+   Run: node --test tests/insights.test.js */
+"use strict";
+
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const {
+  MAX_SNAPSHOTS,
+  HOME_WIDGET_META,
+  DEFAULT_HOME_WIDGETS,
+  normalizeHomeWidgets,
+  currentMonthKey,
+  computeHomeTotals,
+  topSpendingGroups,
+  computeAssetAllocation,
+  computeGoalsProgress,
+  buildMonthlySnapshot,
+  recordMonthlySnapshot,
+  savingsRateBand,
+  savingsRateInsight,
+  emiLoadInsight,
+  biggestCostSectionInsight,
+  investmentShareInsight,
+  outsideHelpInsight,
+  topSpendDimensionInsight,
+  goalsSummaryInsight,
+  momOutflowInsight,
+  computeHomeInsights,
+  computeNetWorthTrend,
+} = require("../public/insights.js");
+
+function makeTestDB(overrides = {}) {
+  return {
+    settings: {
+      currency: "INR",
+      locale: "en-IN",
+      predefined: {
+        expenseGroupMeta: {
+          Housing: { dim: "location", kind: "expense" },
+          Food: { dim: "none", kind: "expense" },
+          Transport: { dim: "person", kind: "expense" },
+          "Family Help": { dim: "none", kind: "externalHelp" },
+        },
+      },
+    },
+    income: {
+      persons: [
+        {
+          name: "Member A",
+          salaryYears: [
+            {
+              year: 2026,
+              components: [{ component: "BASIC", amount: 120000, scope: "gross" }],
+              deductions: [{ component: "TAX", amount: 20000 }],
+            },
+          ],
+        },
+      ],
+    },
+    expenses: [
+      { id: "e1", group: "Housing", category: "Rent", location: "City A", amount: 30000 },
+      { id: "e2", group: "Food", category: "Groceries", amount: 15000 },
+      { id: "e3", group: "Transport", category: "Fuel", person: "Member A", amount: 5000 },
+      { id: "e4", group: "Family Help", category: "Support", amount: 10000 },
+    ],
+    monthlyInvestments: [
+      { id: "m1", category: "MF SIP", deductedFrom: "IN HAND", amount: 20000 },
+      { id: "m2", category: "PF", deductedFrom: "GROSS", amount: 10000 },
+    ],
+    portfolio: [
+      { id: "p1", category: "Index Fund", subCategory: "Equity", invested: 500000, currentValue: 650000 },
+    ],
+    gold: [
+      { id: "g1", person: "Member A", grams: 10, perGramValue: 7000, purchasePrice: 5000 },
+    ],
+    loans: [
+      { id: "l1", name: "Home Loan", principal: 1000000, annualRate: 0.09, tenureMonths: 120, emi: 15000, status: "active" },
+      { id: "l2", name: "Closed Loan", principal: 200000, annualRate: 0.1, tenureMonths: 24, emi: 9000, status: "closed" },
+    ],
+    goals: [
+      { id: "go1", name: "Goal One", type: "Home", value: 500000, fulfilled: false },
+      { id: "go2", name: "Goal Two", type: "Travel", value: 100000, fulfilled: true },
+    ],
+    snapshots: [],
+    ...overrides,
+  };
+}
+
+test("normalizeHomeWidgets returns defaults, preserves order/visibility, and drops duplicates or unknowns", () => {
+  const def = normalizeHomeWidgets(undefined);
+  assert.deepEqual(def, DEFAULT_HOME_WIDGETS);
+  assert.equal(def.length, HOME_WIDGET_META.length);
+
+  const custom = normalizeHomeWidgets([
+    { id: "goalsProgress", visible: false },
+    { id: "unknownWidget", visible: true },
+    { id: "goalsProgress", visible: true },
+    "assetAllocation",
+  ]);
+  assert.equal(custom[0].id, "goalsProgress");
+  assert.equal(custom[0].visible, false);
+  assert.equal(custom[1].id, "assetAllocation");
+  assert.equal(custom[1].visible, true);
+  assert.equal(custom.length, HOME_WIDGET_META.length);
+  assert.ok(custom.some(w => w.id === "netWorthTrend" && w.visible === true));
+});
+
+test("computeHomeTotals aggregates income, pure expenses (excl. external help), EMIs, investments, and assets", () => {
+  const t = computeHomeTotals(makeTestDB());
+  assert.equal(t.inHand, 100000);
+  assert.equal(t.pureExpenses, 50000);
+  assert.equal(t.outsideHelp, 10000);
+  assert.equal(t.emiTotal, 15000);       // ignores closed loan
+  assert.equal(t.invInHand, 20000);
+  assert.equal(t.totalMonthlyInvestments, 30000);
+  assert.equal(t.spent, 65000);          // expenses + active EMIs
+  assert.equal(t.outflow, 85000);        // 50000 + 15000 + 20000
+  assert.equal(t.surplus, 15000);
+  assert.equal(t.savings, 35000);        // 20000 + 15000
+  assert.ok(Math.abs(t.savingsRate - 0.35) < 1e-6);
+  assert.equal(t.assets, 720000);        // 650000 + 70000
+  assert.equal(t.liabilities, 1000000);  // no startDate -> full principal
+  assert.equal(t.netWorth, -280000);
+});
+
+test("topSpendingGroups returns six largest groups plus an aggregated Other row", () => {
+  const grouped = topSpendingGroups({
+    Alpha: 700, Beta: 600, Gamma: 500, Delta: 400,
+    Epsilon: 300, Zeta: 200, Eta: 100, Theta: 50,
+  });
+  assert.deepEqual(grouped.map(row => row.label),
+    ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Other"]);
+  assert.equal(grouped[6].value, 150);
+  assert.equal(grouped[6].isOther, true);
+  assert.deepEqual(topSpendingGroups({ Food: 20, Rent: 80 }).map(row => row.label), ["Rent", "Food"]);
+});
+
+test("asset allocation and goal progress money math stays pure and sorted", () => {
+  const db = makeTestDB();
+  assert.deepEqual(computeAssetAllocation(db), [
+    { label: "Equity", value: 650000 },
+    { label: "Physical Gold", value: 70000 },
+  ]);
+
+  const goals = computeGoalsProgress(db);
+  assert.equal(goals.doneCount, 1);
+  assert.equal(goals.openGoals.length, 1);
+  assert.equal(goals.openTarget, 500000);
+  assert.equal(goals.completionRate, 0.5);
+});
+
+test("emiLoadInsight warns strictly above 40% of in-hand and stays calm at or below 40%", () => {
+  const high = emiLoadInsight({ inHand: 100000, emiTotal: 45000, activeLoanCount: 2 });
+  assert.equal(high.warning, true);
+  assert.equal(high.tone, "warn");
+  assert.match(high.explanation, /40%/);
+
+  const exact40 = emiLoadInsight({ inHand: 100000, emiTotal: 40000, activeLoanCount: 1 });
+  assert.equal(exact40.warning, false);
+
+  const zero = emiLoadInsight({ inHand: 100000, emiTotal: 0, activeLoanCount: 0 });
+  assert.equal(zero.tone, "pos");
+  assert.equal(zero.warning, false);
+});
+
+test("savingsRateBand classifies negative, thin, moderate, healthy, and strong", () => {
+  assert.equal(savingsRateBand(-0.05).tone, "neg");
+  assert.equal(savingsRateBand(0.05).tone, "warn");
+  assert.equal(savingsRateBand(0.15).tone, "neutral");
+  assert.equal(savingsRateBand(0.25).tone, "pos");
+  assert.equal(savingsRateBand(0.40).band, "Strong (35%+)");
+});
+
+test("biggestCostSection, investmentShare, outsideHelp, topSpendDimension, and goalsSummary insights compute expected values", () => {
+  const db = makeTestDB();
+  const totals = computeHomeTotals(db);
+
+  const big = biggestCostSectionInsight(totals);
+  assert.equal(big.group, "Housing");
+  assert.equal(big.amount, 30000);
+  assert.equal(big.number, "35.3%");
+
+  const inv = investmentShareInsight(totals);
+  assert.equal(inv.number, "20.0%");
+
+  const help = outsideHelpInsight(totals);
+  assert.equal(help.number, "20.0%");
+
+  const tag = topSpendDimensionInsight(db, totals);
+  assert.equal(tag.badge, "City A");
+  assert.match(tag.explanation, /60\.0%/);
+
+  const goals = goalsSummaryInsight(db);
+  assert.equal(goals.number, "1 of 2");
+  assert.equal(goals.badge, "1 open");
+});
+
+test("momOutflowInsight and computeNetWorthTrend show honest empty state with <2 snapshots and trends with >=2", () => {
+  const emptyMom = momOutflowInsight([]);
+  assert.equal(emptyMom.isEmpty, true);
+  assert.equal(emptyMom.number, "0/2 months");
+
+  const oneMom = momOutflowInsight([{ month: "2026-10", outflow: 80000, netWorth: 100000 }]);
+  assert.equal(oneMom.isEmpty, true);
+  assert.equal(oneMom.number, "1/2 months");
+
+  const twoSnaps = [
+    { month: "2026-11", outflow: 110000, netWorth: 520000 },
+    { month: "2026-10", outflow: 100000, netWorth: 500000 },
+  ];
+  const mom = momOutflowInsight(twoSnaps);
+  assert.equal(mom.isEmpty, false);
+  assert.equal(mom.number, "+10.0%");
+  assert.equal(mom.fromMonth, "2026-10");
+  assert.equal(mom.toMonth, "2026-11");
+
+  const emptyTrend = computeNetWorthTrend([twoSnaps[0]]);
+  assert.equal(emptyTrend.hasTrend, false);
+  assert.equal(emptyTrend.count, 1);
+
+  const trend = computeNetWorthTrend(twoSnaps);
+  assert.equal(trend.hasTrend, true);
+  assert.equal(trend.delta, 20000);
+  assert.equal(trend.points[0].month, "2026-10");
+  assert.equal(trend.points[1].month, "2026-11");
+});
+
+test("computeNetWorthTrend reports month-over-month change, not the full history change", () => {
+  const trend = computeNetWorthTrend([
+    { month: "2026-09", netWorth: 100000 },
+    { month: "2026-10", netWorth: 160000 },
+    { month: "2026-11", netWorth: 150000 },
+  ]);
+  assert.equal(trend.delta, -10000);
+  assert.equal(trend.overallDelta, 50000);
+  assert.equal(trend.previous.month, "2026-10");
+});
+
+test("computeHomeInsights returns at most 4 plain headline cards and respects hideValues masking", () => {
+  const db = makeTestDB({
+    snapshots: [
+      { month: "2026-10", netWorth: 100000, assets: 500000, liabilities: 400000, inHand: 100000, outflow: 90000, investments: 20000, byGroup: {} },
+      { month: "2026-11", netWorth: 120000, assets: 520000, liabilities: 400000, inHand: 100000, outflow: 85000, investments: 20000, byGroup: {} },
+    ],
+  });
+  const cards = computeHomeInsights(db);
+  assert.equal(cards.length, 4);
+  assert.ok(cards.every(c => typeof c.headline === "string" && /[.!]$/.test(c.headline)));
+  assert.ok(cards.some(c => c.id === "mom-outflow" && !c.isEmpty));
+
+  const hidden = computeHomeInsights(db, { hideValues: true });
+  for (const c of hidden) {
+    assert.ok(!/\d/.test(c.number), `expected masked number, got ${c.number}`);
+    assert.ok(c.number.includes("•••"), `expected mask characters in ${c.number}`);
+    const cleaned = c.explanation
+      .replace(/\b20\d{2}-\d{2}\b/g, "")
+      .replace(/\b40%/g, "")
+      .replace(/\b\d+\s+active loan\(s\)/g, "");
+    assert.ok(!/\d/.test(cleaned), `expected masked amounts in explanation, got ${c.explanation}`);
+  }
+});
+
+test("buildMonthlySnapshot & recordMonthlySnapshot append once per calendar month and cap at 120", () => {
+  assert.equal(currentMonthKey(new Date(2026, 11, 12)), "2026-12");
+
+  const db = makeTestDB();
+  const snap = buildMonthlySnapshot(db, "2026-12");
+  assert.deepEqual(Object.keys(snap).sort(),
+    ["assets", "byGroup", "inHand", "investments", "liabilities", "month", "netWorth", "outflow"]);
+  assert.equal(snap.month, "2026-12");
+  assert.equal(snap.netWorth, snap.assets - snap.liabilities);
+  assert.equal(snap.byGroup["Family Help"], undefined);
+  assert.equal(snap.byGroup.Housing, 30000);
+
+  // First save of month appends
+  const first = recordMonthlySnapshot([], db, "2026-12");
+  assert.equal(first.appended, true);
+  assert.equal(first.snapshots.length, 1);
+
+  // Second save in same calendar month does NOT append or overwrite
+  const editedDb = makeTestDB({ expenses: [{ id: "e1", group: "Housing", category: "Rent", amount: 99999 }] });
+  const second = recordMonthlySnapshot(first.snapshots, editedDb, "2026-12");
+  assert.equal(second.appended, false);
+  assert.equal(second.snapshots.length, 1);
+  assert.equal(second.snapshots[0].outflow, first.snapshots[0].outflow);
+
+  // Cap at MAX_SNAPSHOTS (120): adding month 121 drops the oldest month
+  const many = [];
+  for (let i = 0; i < MAX_SNAPSHOTS; i++) {
+    const yr = 2010 + Math.floor(i / 12);
+    const mo = String((i % 12) + 1).padStart(2, "0");
+    many.push({ month: `${yr}-${mo}`, netWorth: i, assets: i, liabilities: 0, inHand: 100, outflow: 50, investments: 10, byGroup: {} });
+  }
+  const capped = recordMonthlySnapshot(many, db, "2026-12", MAX_SNAPSHOTS);
+  assert.equal(capped.appended, true);
+  assert.equal(capped.snapshots.length, MAX_SNAPSHOTS);
+  assert.equal(capped.snapshots[0].month, "2010-02");
+  assert.equal(capped.snapshots[capped.snapshots.length - 1].month, "2026-12");
+});
+
+test("browser load: classic scripts share finance-math's const bindings", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const vm = require("node:vm");
+  const context = vm.createContext({});
+  for (const name of ["finance-math.js", "insights.js"]) {
+    const file = path.join(__dirname, "..", "public", name);
+    vm.runInContext(fs.readFileSync(file, "utf8"), context, { filename: name });
+  }
+  assert.equal(vm.runInContext("computeHomeTotals({}).netWorth", context), 0);
+});

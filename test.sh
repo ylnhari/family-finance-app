@@ -5,5 +5,5 @@ cd "$(dirname "$0")"
 echo "== Python tests (server, persistence, gemini logic) =="
 python -m unittest discover -s tests -p "test_*.py"
 echo
-echo "== JS tests (financial math, sample data, and search helpers) =="
-node --test tests/math.test.js tests/sample.test.js tests/filter.test.js
+echo "== JS tests (financial math, insights, sample data, and search helpers) =="
+node --test tests/math.test.js tests/insights.test.js tests/sample.test.js tests/filter.test.js

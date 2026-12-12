@@ -79,6 +79,7 @@ EMPTY_DATA = {
     "goals": [],
     "cards": [],
     "documents": [],
+    "snapshots": [],
 }
 
 DATA_DIR = None  # set in main()

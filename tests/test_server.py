@@ -406,6 +406,27 @@ class ServerTests(unittest.TestCase):
         self.assertIn(b"function expenseMatchesQuery", body)
         self.assertIn("javascript", ctype)
 
+    def test_serves_home_insights_helpers(self):
+        st, body, ctype = _raw("GET", self.base + "/insights.js")
+        self.assertEqual(st, 200)
+        self.assertIn(b"function computeHomeInsights", body)
+        self.assertIn(b"function recordMonthlySnapshot", body)
+        self.assertIn("javascript", ctype)
+
+    def test_put_roundtrip_preserves_snapshots_and_home_widgets(self):
+        doc = {
+            "settings": {"homeWidgets": [{"id": "goalsProgress", "visible": True}, {"id": "netWorthTrend", "visible": False}]},
+            "loans": [],
+            "snapshots": [{"month": "2026-11", "netWorth": 1000, "assets": 1000, "liabilities": 0,
+                           "inHand": 500, "outflow": 200, "investments": 100, "byGroup": {"Food": 100}}],
+        }
+        st, _ = _put_data(self.base + "/api/data", doc)
+        self.assertEqual(st, 200)
+        st, got = _req("GET", self.base + "/api/data")
+        self.assertEqual(st, 200)
+        self.assertEqual(got["settings"]["homeWidgets"], doc["settings"]["homeWidgets"])
+        self.assertEqual(got["snapshots"], doc["snapshots"])
+
     def test_shared_theme_controller_wired_into_both_pages(self):
         # D11: one theme source of truth — theme.js served + referenced by both pages
         st, body, ctype = _raw("GET", self.base + "/theme.js")
