@@ -103,6 +103,10 @@ Export / Import in Settings). To let someone else use the app, just give them th
 
 ## Sync from Fold (optional)
 
+> **Not working yet:** on 13 December 2026 Fold refused this app's sign-in registration (HTTP 403), and it
+> has not been tried past that point. Fold's terms also require its written approval to build or
+> distribute a product using Fold MCP. The rest of the app does not depend on any of this.
+
 The FIRE page (`/fire`) can pull balances, investments and spending from your
 [Fold](https://fold.money/mcp) account, read only. It is optional and off until you tick **Use Fold**; the app works fully without it, and a failed sync
 keeps the last saved data. Choose **Connect Fold** and sign in on Fold's
