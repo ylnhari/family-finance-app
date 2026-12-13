@@ -5,11 +5,18 @@ The snapshot is <data-dir>/fold/import.json, written by whatever can read Fold
 
     {"asOf": "2030-01-31", "owner": "Asha", "excludeLast4": ["0000"],
      "items": [{"id": "a1", "kind": "bank", "label": "Some Bank ••1111",
-                "last4": "1111", "value": 1000}]}
+                "last4": "1111", "value": 1000}],
+     "loans": [{"id": "l1", "lender": "Some Lender", "label": "Some Lender car loan",
+                "vehicle": true, "balance": 500, "sanctioned": 900, "rate": 9.5,
+                "tenureMonths": 36, "opened": "2029-01-01"}]}
 
 Rules: rows made here carry source "fold" and a foldKey. A kind the owner has
 already recorded some other way is skipped, so money is never counted twice.
 A Fold row whose value was edited by hand is kept as edited. Nothing is deleted.
+
+Loans: each Fold loan is paired with at most one open loan you typed, by lender or,
+for vehicle loans, by name. Paired ones are left alone. An unpaired loan is added
+only when Fold gives its amount, rate, tenure and start date.
 """
 import math
 import re
@@ -91,7 +98,53 @@ def merge(doc, view, snapshot):
         else:
             report["unchanged" if row.get("foldValue") == value else "updated"].append({"label": label})
             _fill(row, value, as_of)
+    _merge_loans(doc, snapshot.get("loans") or [], excluded, as_of, report)
     return report
+
+
+def _lender_word(text):
+    words = re.findall(r"[a-z0-9]+", str(text or "").lower())
+    return words[0] if words else ""
+
+
+def _same_loan(mine, item):
+    word = _lender_word(item.get("lender"))
+    if word and word in re.findall(r"[a-z0-9]+", "%s %s" % (mine.get("lender", "").lower(), mine.get("name", "").lower())):
+        return True
+    return bool(item.get("vehicle")) and bool(re.search(r"\b(car|vehicle|auto|bike)\b", str(mine.get("name") or "").lower()))
+
+
+def _merge_loans(doc, items, excluded, as_of, report):
+    loans = doc.setdefault("loans", [])
+    typed = [x for x in loans if x.get("source") != "fold" and x.get("status") != "closed"]
+    have = {x.get("foldKey") for x in loans if x.get("source") == "fold"}
+    for item in items:
+        if not isinstance(item, dict) or not str(item.get("id") or ""):
+            raise SnapshotError("Every loan needs an id.")
+        label = str(item.get("label") or "Loan").strip()[:80]
+        balance, key = _number(item.get("balance")), "fold:loan:%s" % item["id"]
+        pair = next((x for x in typed if _same_loan(x, item)), None)
+        if str(item.get("last4") or "") in excluded - {""}:
+            report["skipped"].append({"label": label, "why": "excluded"})
+        elif not balance:
+            report["skipped"].append({"label": label, "why": "nothing owed"})
+        elif pair is not None:
+            typed.remove(pair)
+            report["skipped"].append({"label": label, "why": "already recorded another way"})
+        elif key in have:
+            report["unchanged"].append({"label": label})
+        elif not (item.get("sanctioned") and item.get("rate") and item.get("tenureMonths") and item.get("opened")):
+            report["skipped"].append({"label": label, "why": "Fold lacks its rate or tenure; add it by hand"})
+        else:
+            loans.append({"id": "fold" + uuid.uuid4().hex[:10], "name": label,
+                          "lender": str(item.get("lender") or "")[:80],
+                          "principal": _number(item["sanctioned"]), "annualRate": _number(item["rate"]) / 100,
+                          "tenureMonths": int(_number(item["tenureMonths"])),
+                          "emi": _number(item["emi"]) if item.get("emi") else None,
+                          "startDate": str(item["opened"]), "status": "active", "addedMidway": False,
+                          "prepayments": [], "source": "fold", "foldKey": key,
+                          "notes": "From Fold, as of " + as_of})
+            report["added"].append({"label": label})
 
 
 def _fill(row, value, as_of):

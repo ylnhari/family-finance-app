@@ -46,6 +46,25 @@ class MergeTests(unittest.TestCase):
         self.merge(doc)
         self.assertIn("Demo FD", [r["category"] for r in doc["portfolio"]])
 
+    def test_loans_pair_with_typed_ones_and_only_complete_new_ones_are_added(self):
+        typed = [{"id": "t1", "name": "Home loan", "lender": "Alpha Housing", "status": "active"},
+                 {"id": "t2", "name": "Car Loan", "lender": "", "status": "active"}]
+        full = {"sanctioned": 900, "rate": 9.5, "tenureMonths": 36, "opened": "2029-01-01"}
+        snap = dict(SNAP, items=[], loans=[
+            {"id": "a", "lender": "Alpha Housing Finance", "label": "Alpha home", "balance": 500},
+            {"id": "c", "lender": "Beta Bank", "label": "Beta auto", "vehicle": True, "balance": 500},
+            {"id": "n", "lender": "Gamma", "label": "Gamma paid off", "balance": 0},
+            {"id": "d", "lender": "Delta", "label": "Delta, no terms", "balance": 5},
+            dict(full, id="e", lender="Alpha", label="Second Alpha loan", balance=800),
+        ])
+        doc = {"loans": copy.deepcopy(typed)}
+        self.merge(doc, snap)
+        self.assertEqual(doc["loans"][:2], typed)
+        self.assertEqual([x["name"] for x in doc["loans"][2:]], ["Second Alpha loan"])
+        self.assertAlmostEqual(doc["loans"][2]["annualRate"], 0.095)
+        self.merge(doc, snap)
+        self.assertEqual(len(doc["loans"]), 3)
+
     def test_bad_snapshot_changes_nothing(self):
         for bad in ({}, {"items": []}, dict(SNAP, items=[{"id": "x", "kind": "bank", "value": -1}])):
             with self.assertRaises(fold_import.SnapshotError):

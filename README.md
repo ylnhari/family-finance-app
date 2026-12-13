@@ -105,8 +105,8 @@ Export / Import in Settings). To let someone else use the app, just give them th
 
 **Importing a snapshot.** Something that can read Fold, such as an AI assistant using Fold's connector,
 can write `data/fold/import.json` (format at the top of `fold_import.py`). Tick **Use Fold** and choose
-**Import saved Fold snapshot**. Rows are tagged `fold`; anything you already recorded is left alone and
-not counted twice.
+**Import saved Fold snapshot**. Rows are tagged `fold`; anything you already recorded, loans included, is
+left alone and not counted twice.
 
 > **Built-in sync not working yet:** on 13 December 2026 Fold refused this app's sign-in registration (HTTP 403), and it
 > has not been tried past that point. Fold's terms also require its written approval to build or

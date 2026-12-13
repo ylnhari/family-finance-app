@@ -236,6 +236,7 @@ is installed in this project, so no rendered browser smoke check was performed.
 - Sign-in uses PKCE and a one-time state; a wrong or reused state is refused.
 - Fold is off by default; off means no calls. The app loads and saves with Fold off, broken or removed.
 - A failed sync keeps the last saved data.
+- Snapshot loans pair one-to-one with typed loans; an unpaired loan needs full terms to be added.
 - Snapshot import: adds only kinds not already recorded, updates only its own rows, keeps hand edits,
   honours exclusions, backs up first, and refuses when Fold is off.
 - Only the listed `get_`/`list_` tools are called, even when the server offers write tools.
