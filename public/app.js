@@ -739,8 +739,8 @@ function renderHomeWidget(id, totals) {
     let secondary = "Open the planner to complete the required inputs.";
     if (fire.ready) {
       if (fire.summary.status === "funded") primary = hideValues ? "Projection hidden" : `${fire.summary.yearsToFi.toFixed(1)} years to FI`;
-      else if (fire.summary.status === "bridge-shortfall") primary = "Bridge needs attention";
-      else if (fire.summary.status === "not-reached") primary = "Beyond the 60-year horizon";
+      else if (fire.summary.status === "cash-deficit") primary = "Spending exceeds income";
+      else if (fire.summary.status === "not-reached") primary = "Not reached by age 75";
       else primary = "Review the projection";
       secondary = hideValues ? "Target corpus hidden" : `Target corpus ${fmtMoney(fire.summary.targetCorpus)}. ${FireModel.movementText(FireModel.compareFireHistory(DB.fireHistory, FireModel.fireHistoryEntry(fire)))}`;
     }

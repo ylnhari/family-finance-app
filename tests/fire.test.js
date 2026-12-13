@@ -4,7 +4,6 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 const Fire = require("../public/fire-model.js");
-const Journey = require("../public/fire-scene.js");
 const demo = require("../samples/demo-finances.json");
 
 const asOf = "2026-01-01";
@@ -22,40 +21,41 @@ test("blank data gives no projection and names what is missing", () => {
   const fire = run({}, {});
   assert.strictEqual(fire.ready, false);
   assert.strictEqual(fire.result, null);
-  assert.strictEqual(fire.summary.yearsToFi, null);
   assert.strictEqual(fire.summary.targetCorpus, null);
   assert.deepStrictEqual(fire.missing.filter(m => m.required).map(m => m.route), ["income", "expenses"]);
 });
 
-test("real estate is out and gold is in until toggled", () => {
+test("a new user gets no invented goals", () => {
+  const { inputs } = run(demo, {});
+  for (const key of ["collegeCost", "floaterYearly", "parentsYearly", "healthBuffer", "houseCost", "partTimeMonthly", "passiveMonthly"]) {
+    assert.strictEqual(inputs[key], 0, key);
+  }
+});
+
+test("real estate is out, gold and goals are in, until toggled", () => {
   const base = run(demo, {}).mapping;
-  const withHome = run(demo, { includeRealEstate: true }).mapping;
-  const noGold = run(demo, { includeGold: false }).mapping;
-  assert.ok(base.excludedRealEstate > 0);
-  assert.strictEqual(withHome.financialAssets - base.financialAssets, base.excludedRealEstate);
-  assert.strictEqual(base.financialAssets - noGold.financialAssets, base.physicalGold);
+  assert.ok(base.excludedRealEstate > 0 && base.otherGoals > 0);
+  assert.strictEqual(run(demo, { includeRealEstate: true }).mapping.financialAssets - base.financialAssets, base.excludedRealEstate);
+  assert.strictEqual(base.financialAssets - run(demo, { includeGold: false }).mapping.financialAssets, base.physicalGold);
+  assert.strictEqual(run(demo, { includeGoals: false }).mapping.otherGoals, 0);
 });
 
-test("an override wins and is labelled; removing it returns to app data", () => {
-  const field = (fire, key) => fire.fields.find(f => f.key === key);
-  const changed = run(demo, { overrides: { retirementMonthly: 1000, investmentReturn: 0.1 } });
-  assert.strictEqual(field(changed, "retirementMonthly").value, 1000);
-  assert.strictEqual(field(changed, "retirementMonthly").source, "override");
-  assert.strictEqual(field(run(demo, {}), "householdExpense").source, "app");
-  assert.strictEqual(field(run(demo, {}), "investmentReturn").source, "assumption");
+test("saved settings keep only known assumptions of the right type", () => {
+  const clean = Fire.normalizeFireSettings({ plan: { nope: 1, houseCost: "40", inflCpi: 0.07, takeHome: 1 }, edits: { loans: [] } });
+  assert.deepStrictEqual(clean.plan, { inflCpi: 0.07 });
+  assert.deepStrictEqual(clean.edits, {});
 });
 
-test("saved settings drop unknown keys and non-numbers", () => {
-  const clean = Fire.normalizeFireSettings({ overrides: { nope: 1, currentAge: "40", inflation: 0.06 } });
-  assert.deepStrictEqual(clean.overrides, { inflation: 0.06 });
+test("edits sit on top of the saved plan and leave it unchanged", () => {
+  const fire = run(demo, { plan: { inflCpi: 0.06 }, edits: { inflCpi: 0.08 } });
+  assert.strictEqual(fire.inputs.inflCpi, 0.06);
+  assert.strictEqual(fire.effective.inflCpi, 0.08);
 });
 
-test("journey omits unused education milestones and labels an unfunded end", () => {
-  const fire = run(demo, {});
-  const keys = Journey.milestones(fire.plan, fire.result, fire.current).map(m => m.key);
-  assert.ok(!keys.includes("school") && !keys.includes("college"));
-  const marks = Journey.milestones(fire.plan, { status: "not-reached", history: [] }, fire.current);
-  assert.strictEqual(marks.at(-1).label, "End of horizon");
+test("locked retirement balances come out of the spendable investments", () => {
+  const open = run(demo, {}).inputs;
+  const locked = run(demo, { plan: { epf: 500000, nps: 100000 } }).inputs;
+  assert.strictEqual(open.investments - locked.investments, 600000);
 });
 
 test("page is self-contained and every script it names exists", () => {
@@ -68,17 +68,15 @@ test("page is self-contained and every script it names exists", () => {
 const copy = value => JSON.parse(JSON.stringify(value));
 const entryFor = (db, when = asOf) => Fire.fireHistoryEntry(Fire.computeFirePlan(db, db.settings.fire, { asOf: when }));
 
-test("app records cannot be overridden by hand on the FIRE page", () => {
-  const saved = { overrides: { householdExpense: 1, financialAssets: 1 }, loanOverrides: { x: { balance: 1 } } };
-  assert.deepStrictEqual(Fire.normalizeFireSettings(saved).overrides, {});
-  assert.strictEqual(Fire.normalizeFireSettings(saved).loanOverrides, undefined);
-  assert.deepStrictEqual(run(demo, saved).mapping, run(demo, {}).mapping);
-  assert.ok(run(demo, {}).fields.filter(f => Fire.LIVE_KEYS.includes(f.key)).every(f => f.live));
+test("app records cannot be typed over on the FIRE page", () => {
+  const saved = { plan: { takeHome: 1, investments: 1 }, edits: { nowMonthly: 1 } };
+  assert.deepStrictEqual(run(demo, saved).inputs, run(demo, {}).inputs);
 });
 
-test("today's target and the simulation use the same corpus function", () => {
+test("the headline target is the plan model's own figure", () => {
   const fire = run(demo, demo.settings.fire);
-  assert.strictEqual(fire.current.target, Fire.corpusTarget(fire.plan.inputs, 0).total);
+  const Plan = require("../public/fire-plan-model.js");
+  assert.strictEqual(fire.current.target, Plan.compute(fire.effective, { headlineOnly: true }).corpus.today);
 });
 
 test("rising expenses push the date out, and falling loans are read from the app", () => {

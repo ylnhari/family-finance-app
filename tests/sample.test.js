@@ -206,7 +206,7 @@ test("sample: spending groups visibly demonstrate top six plus Other", () => {
 
 test("demo data carries FIRE settings for the planner page", () => {
   const fire = require("../samples/demo-finances.json").settings.fire;
-  assert.ok(fire && fire.overrides.medicalReserve > 0 && fire.overrides.investmentReturn > 0);
+  assert.ok(fire && fire.plan.collegeCost > 0 && fire.plan.houseCost > 0 && fire.plan.parentsYearly > 0);
 });
 
 test("sample: FIRE history is comparable with today's projection", () => {

@@ -1,7 +1,34 @@
 {
   "schemaVersion": 1,
   "settings": {
-    "fire": {"includeGold": true, "includeRealEstate": false, "overrides": {"medicalReserve": 1500000, "investmentReturn": 0.08}},
+    "fire": {
+      "includeGold": true,
+      "includeRealEstate": false,
+      "includeGoals": true,
+      "edits": {},
+      "plan": {
+        "cityNow": "Work city",
+        "cityRetire": "Home town",
+        "retireMonthly": 90000,
+        "stayMonthly": 120000,
+        "salaryGrowth": 0.07,
+        "childAge": 6,
+        "schoolNowYearly": 90000,
+        "schoolRetireYearly": 70000,
+        "collegeCost": 2000000,
+        "floaterYearly": 30000,
+        "parentsYearly": 60000,
+        "parentAge1": 64,
+        "parentAge2": 61,
+        "healthBuffer": 800000,
+        "emergencyMonths": 12,
+        "houseCost": 2500000,
+        "partTimeMonthly": 30000,
+        "passiveMonthly": 15000,
+        "epf": 900000,
+        "nps": 300000
+      }
+    },
     "appName": "Sharma Family Finance",
     "currency": "INR",
     "locale": "en-IN",
@@ -1562,7 +1589,33 @@
     }
   ],
   "fireHistory": [
-    {"month": "2026-10", "model": 1, "assumptions": "[true,false,[[\"investmentReturn\",0.08],[\"medicalReserve\",1500000]]]", "status": "funded", "fiMonth": "2041-09", "target": 45249600, "netAssets": 681097, "liabilities": 5778903, "invested": 115160, "cashLeft": 28399, "inHand": 337840, "expenses": 134100},
-    {"month": "2026-11", "model": 1, "assumptions": "[true,false,[[\"investmentReturn\",0.08],[\"medicalReserve\",1500000]]]", "status": "funded", "fiMonth": "2041-08", "target": 46014600, "netAssets": 846097, "liabilities": 5723903, "invested": 115160, "cashLeft": 25899, "inHand": 337840, "expenses": 136600}
+    {
+      "month": "2026-10",
+      "model": 2,
+      "assumptions": "[true,false,true,[[\"childAge\",6],[\"cityNow\",\"Work city\"],[\"cityRetire\",\"Home town\"],[\"collegeCost\",2000000],[\"emergencyMonths\",12],[\"epf\",900000],[\"floaterYearly\",30000],[\"healthBuffer\",800000],[\"houseCost\",2500000],[\"nps\",300000],[\"parentAge1\",64],[\"parentAge2\",61],[\"parentsYearly\",60000],[\"partTimeMonthly\",30000],[\"passiveMonthly\",15000],[\"retireMonthly\",90000],[\"salaryGrowth\",0.07],[\"schoolNowYearly\",90000],[\"schoolRetireYearly\",70000],[\"stayMonthly\",120000]]]",
+      "status": "funded",
+      "fiMonth": "2042-05",
+      "target": 56400000,
+      "netAssets": 681097,
+      "liabilities": 5778903,
+      "invested": 115160,
+      "cashLeft": 28399,
+      "inHand": 337840,
+      "expenses": 134100
+    },
+    {
+      "month": "2026-11",
+      "model": 2,
+      "assumptions": "[true,false,true,[[\"childAge\",6],[\"cityNow\",\"Work city\"],[\"cityRetire\",\"Home town\"],[\"collegeCost\",2000000],[\"emergencyMonths\",12],[\"epf\",900000],[\"floaterYearly\",30000],[\"healthBuffer\",800000],[\"houseCost\",2500000],[\"nps\",300000],[\"parentAge1\",64],[\"parentAge2\",61],[\"parentsYearly\",60000],[\"partTimeMonthly\",30000],[\"passiveMonthly\",15000],[\"retireMonthly\",90000],[\"salaryGrowth\",0.07],[\"schoolNowYearly\",90000],[\"schoolRetireYearly\",70000],[\"stayMonthly\",120000]]]",
+      "status": "funded",
+      "fiMonth": "2042-04",
+      "target": 56100000,
+      "netAssets": 846097,
+      "liabilities": 5723903,
+      "invested": 115160,
+      "cashLeft": 25899,
+      "inHand": 337840,
+      "expenses": 136600
+    }
   ]
 }

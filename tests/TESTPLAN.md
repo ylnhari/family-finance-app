@@ -234,6 +234,8 @@ is installed in this project, so no rendered browser smoke check was performed.
 ## FIRE planner: live link and monthly history (`fire.test.js`, `sample.test.js`)
 
 - App records (income, expenses, investments, balances, loans, goals) cannot be overridden on the FIRE page.
-- Today's target and the simulation share `corpusTarget`; bump `CORPUS_MODEL_VERSION` when it changes.
+- The headline target comes from `FirePlanModel.compute`; bump `CORPUS_MODEL_VERSION` when its method changes.
+- A new user gets no invented goals; saved plan assumptions keep only known keys of the right type.
+- Manual browser check: both themes, 375px, hidden values, each inflation slider moves the date or corpus.
 - `fireHistory` keeps one row a month in the data file; the date movement is against the previous month.
 - Rising expenses push the date out. The demo history stays comparable with the demo projection.

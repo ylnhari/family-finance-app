@@ -13,6 +13,9 @@ uses [Semantic Versioning](https://semver.org/).
 - FIRE planner page at `/fire`: sidebar entry, home card (shown or hidden from Customize), a 3D
   journey with a static fallback, inputs read from the app's own records, and saved overrides for
   every assumption.
+- The FIRE planner now runs a two-phase plan (work city, then retirement town) with goal pots,
+  separate cost-of-living, home-town, medical and education inflation, Monte Carlo sizing, work and
+  passive-income scenarios, an import for plan assumptions and an export of the monthly history.
 
 ### Changed
 - **Investments dashboard (`/invest`) leads with answers, not data sources.** The page used to open on
