@@ -46,7 +46,9 @@
     const src = saved && typeof saved === "object" ? saved : {};
     const toggles = {};
     for (const [key, fallback] of Object.entries(DEFAULT_TOGGLES)) toggles[key] = typeof src[key] === "boolean" ? src[key] : fallback;
-    return { ...toggles, plan: cleanPlan(src.plan), edits: cleanPlan(src.edits) };
+    const excludeOwners = [...new Set((Array.isArray(src.excludeOwners) ? src.excludeOwners : [])
+      .filter(name => typeof name === "string" && name).map(name => name.slice(0, 60)))].slice(0, 30);
+    return { ...toggles, excludeOwners, plan: cleanPlan(src.plan), edits: cleanPlan(src.edits) };
   }
 
   function latestSalaryYear(person) {
@@ -85,13 +87,24 @@
     const settings = normalizeFireSettings(savedSettings || (doc.settings && doc.settings.fire));
     const opts = options || {};
     const asOf = /^\d{4}-\d{2}-\d{2}$/.test(opts.asOf || "") ? opts.asOf : today();
-    const persons = (doc.income && Array.isArray(doc.income.persons)) ? doc.income.persons : [];
+    const allPersons = (doc.income && Array.isArray(doc.income.persons)) ? doc.income.persons : [];
+    /* "Whose money counts": income, investing, holdings and gold follow the owner.
+       Household spending and loans stay whole. */
+    const left = new Set(settings.excludeOwners);
+    const holder = row => String((row && row.owner) || "Family");
+    const owners = [...new Set([
+      ...allPersons.map(person => person && person.name),
+      ...(Array.isArray(doc.portfolio) ? doc.portfolio : []).filter(row => clamp0(row && row.currentValue)).map(holder),
+      ...(Array.isArray(doc.gold) ? doc.gold : []).map(row => row && row.person),
+    ].filter(Boolean).map(String))];
+    const persons = allPersons.filter(person => !left.has(String((person && person.name) || "")));
     const takeHome = persons.reduce((sum, person) => sum + fm.incomeTotalsForYear(latestSalaryYear(person)).inHand, 0);
     const groupMeta = (((doc.settings || {}).predefined || {}).expenseGroupMeta) || {};
     const expenses = Array.isArray(doc.expenses) ? doc.expenses : [];
     const householdExpense = fm.expenseTotal(expenses, groupMeta);
     const outsideHelp = fm.externalHelpTotal(expenses, groupMeta);
-    const monthlyInvestments = Array.isArray(doc.monthlyInvestments) ? doc.monthlyInvestments : [];
+    const monthlyInvestments = (Array.isArray(doc.monthlyInvestments) ? doc.monthlyInvestments : [])
+      .filter(row => !left.has(String((row && row.person) || "")));
     const fromHand = row => (row && (row.deductedFrom || "IN HAND")) === "IN HAND";
     const sumAmounts = rows => rows.reduce((sum, row) => sum + clamp0(row && row.amount), 0);
     const cashInvestment = sumAmounts(monthlyInvestments.filter(fromHand));
@@ -102,12 +115,13 @@
     let excludedRealEstate = 0;
     for (const row of (Array.isArray(doc.portfolio) ? doc.portfolio : [])) {
       const value = clamp0(row && row.currentValue);
-      if (!value) continue;
+      if (!value || left.has(holder(row))) continue;
       if (isRealEstate(row) && !settings.includeRealEstate) { excludedRealEstate += value; continue; }
       if (isLiquidity(row)) ownCash += value;
       else financialAssets += value;
     }
-    const physicalGold = (Array.isArray(doc.gold) ? doc.gold : []).reduce((sum, row) => sum + clamp0(row && row.grams) * clamp0(row && row.perGramValue), 0);
+    const physicalGold = (Array.isArray(doc.gold) ? doc.gold : []).filter(row => !left.has(String((row && row.person) || "")))
+      .reduce((sum, row) => sum + clamp0(row && row.grams) * clamp0(row && row.perGramValue), 0);
     if (settings.includeGold) financialAssets += physicalGold;
 
     const goalItems = (Array.isArray(doc.goals) ? doc.goals : []).filter(goal => goal && !goal.fulfilled).map(goal => ({
@@ -151,6 +165,7 @@
     if (!(cashInvestment + payrollInvestment > 0)) missing.push({ key: "investing", label: "Monthly investments", route: "investments", required: false });
     return {
       asOf, inputs, effective, loans, goalItems, missing, settings,
+      owners: owners.map(name => ({ name, counted: !left.has(name) })),
       toggles: [
         { key: "includeGold", label: "Include physical gold", value: settings.includeGold },
         { key: "includeRealEstate", label: "Include real estate", value: settings.includeRealEstate },
@@ -202,11 +217,13 @@
     if (!fire || !fire.ready) return null;
     const round = value => Math.round(fm.num(value));
     const s = fire.settings;
-    const sorted = o => Object.keys(o).sort().map(key => [key, o[key]]);
+    /* The chosen retirement age only changes what the planner shows, not the date. */
+    const sorted = o => Object.keys(o).filter(key => key !== "targetAge").sort().map(key => [key, o[key]]);
     return {
       month: fire.asOf.slice(0, 7),
       model: CORPUS_MODEL_VERSION,
-      assumptions: JSON.stringify([s.includeGold, s.includeRealEstate, s.includeGoals, sorted({ ...s.plan, ...s.edits })]),
+      assumptions: JSON.stringify([s.includeGold, s.includeRealEstate, s.includeGoals, sorted({ ...s.plan, ...s.edits })]
+        .concat(s.excludeOwners.length ? [s.excludeOwners] : [])),
       status: fire.result.status,
       fiMonth: fire.result.date,
       target: round(fire.current.target),

@@ -10,6 +10,7 @@
         "cityNow": "Work city",
         "cityRetire": "Home town",
         "retireMonthly": 90000,
+        "targetAge": 52,
         "stayMonthly": 120000,
         "salaryGrowth": 0.07,
         "childAge": 6,

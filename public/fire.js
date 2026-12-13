@@ -1,7 +1,7 @@
 (function(){
   "use strict";
   const embedded=document.documentElement.dataset.embed==="1";
-  let db=null,settings=FireModel.normalizeFireSettings(),hideValues=localStorage.getItem("ffa_hideValues")==="1",view=null,saveTimer=null;
+  let db=null,settings=FireModel.normalizeFireSettings(),hideValues=localStorage.getItem("ffa_hideValues")==="1",view=null,planner=null,saveTimer=null,redrawTimer=null;
   const el=id=>document.getElementById(id);
   const esc=value=>String(value??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[ch]));
   const fmtMoney=value=>hideValues?"••••":new Intl.NumberFormat((db&&db.settings&&db.settings.locale)||"en-IN",{style:"currency",currency:(db&&db.settings&&db.settings.currency)||"INR",maximumFractionDigits:0}).format(Number(value)||0);
@@ -31,6 +31,30 @@
         {label:"Export history",onClick:()=>download("fire-history.json",{type:"family-finance-fire-history",rows})},
       ]};
   }
+  /* Sliders answer at once; the heavier plan below catches up when they rest. */
+  function edit(patch){
+    settings={...settings,edits:FireModel.cleanPlan({...settings.edits,...patch})};scheduleSave();
+    clearTimeout(redrawTimer);redrawTimer=setTimeout(render,400);
+  }
+  function countOwner(name,counted){
+    const left=new Set(settings.excludeOwners);
+    if(counted)left.delete(name);else left.add(name);
+    settings={...settings,excludeOwners:[...left]};scheduleSave();render();
+  }
+  function resetSliders(keys){
+    const edits={...settings.edits};
+    for(const key of keys)delete edits[key];
+    settings={...settings,edits};scheduleSave();render();
+  }
+  function plannerState(fire){
+    return{inputs:{...fire.effective},owners:fire.owners,hidden:hideValues,investingNow:Math.round(fire.mapping.cashInvestment)};
+  }
+  function renderPlanner(fire){
+    el("planner-root").hidden=!fire.ready;
+    if(!fire.ready)return;
+    if(planner)planner.update(plannerState(fire));
+    else planner=FirePlanner.mount(el("planner-root"),{...plannerState(fire),onEdit:edit,onOwner:countOwner,onReset:resetSliders});
+  }
   function renderPlan(fire){
     el("plan-root").hidden=!fire.ready;
     if(!fire.ready)return;
@@ -38,7 +62,8 @@
     if(view){view.update(next);return;}
     view=FirePlanUI.mount(el("plan-root"),{...next,model:FirePlanModel,onChange:edits=>{
       settings={...settings,edits:FireModel.cleanPlan(edits)};scheduleSave();
-      view.update({monthly:monthly(FireModel.computeFirePlan(db,settings))});
+      const fire=FireModel.computeFirePlan(db,settings);
+      view.update({monthly:monthly(fire)});renderPlanner(fire);
     }});
   }
   function render(){
@@ -47,6 +72,7 @@
     el("missing").hidden=!fire.missing.length;
     el("missing").innerHTML=fire.missing.length?`<h2>${fire.ready?"Some optional records are missing":"Add the required records"}</h2><p>${esc(fire.ready?"The plan runs, but these would make it more accurate.":"No projection is shown until income and recurring expenses exist.")}</p><div class="notice-links">${fire.missing.map(item=>`<button type="button" data-route="${esc(item.route)}">Add ${esc(item.label)}</button>`).join("")}</div>`:"";
     el("missing").querySelectorAll("[data-route]").forEach(button=>button.onclick=()=>route(button.dataset.route));
+    renderPlanner(fire);
     renderPlan(fire);
     el("toggles").innerHTML=fire.toggles.map(t=>`<label class="toggle"><input type="checkbox" data-toggle="${esc(t.key)}" ${t.value?"checked":""}><span>${esc(t.label)}</span></label>`).join("");
     el("toggles").querySelectorAll("[data-toggle]").forEach(input=>input.onchange=()=>{settings[input.dataset.toggle]=input.checked;scheduleSave();render();});

@@ -112,6 +112,12 @@ left alone and not counted twice.
 > has not been tried past that point. Fold's terms also require its written approval to build or
 > distribute a product using Fold MCP. The rest of the app does not depend on any of this.
 
+The FIRE page (`/fire`) opens with **Your path to FIRE**: move sliders for monthly investing, its
+yearly increase, retirement age and budget, inflation and returns, and turn each person's money on or
+off. It shows the age you can stop, what you would have against what you need at your chosen age,
+the monthly amount that gets you there, growth by asset year by year, how long the money lasts and
+what moves the date. It starts from your own records and needs no connection.
+
 The FIRE page (`/fire`) can pull balances, investments and spending from your
 [Fold](https://fold.money/mcp) account, read only. It is optional and off until you tick **Use Fold**; the app works fully without it, and a failed sync
 keeps the last saved data. Choose **Connect Fold** and sign in on Fold's

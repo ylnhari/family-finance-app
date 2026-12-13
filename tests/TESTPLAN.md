@@ -252,3 +252,10 @@ is installed in this project, so no rendered browser smoke check was performed.
 - Manual browser check: both themes, 375px, hidden values, each inflation slider moves the date or corpus.
 - `fireHistory` keeps one row a month in the data file; the date movement is against the previous month.
 - Rising expenses push the date out. The demo history stays comparable with the demo projection.
+
+## FIRE planner sliders (`fire.test.js`, `sample.test.js`)
+- Untouched sliders give the same date as before.
+- The "needed each month" amount reaches the chosen age, and slightly less does not.
+- More saving or a bigger step-up never delays; levers move the date in the expected direction.
+- Turning a person off removes their income, holdings and investing, not household spending.
+- By hand, at 1280px and 375px, in both themes: move sliders, hide values, reload.

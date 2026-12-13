@@ -115,3 +115,65 @@ test("history keeps one row a month and reports movement against the previous on
 test("no history is written without enough data", () => {
   assert.deepStrictEqual(Fire.recordFireHistory({}), { history: [], changed: false });
 });
+
+const Plan = require("../public/fire-plan-model.js");
+const plan = extra => Plan.planner({ age: 32, ...extra });
+
+test("untouched sliders leave the plan exactly as before", () => {
+  const out = plan({});
+  assert.strictEqual(out.inputs.planInvest, -1);
+  assert.strictEqual(out.fire.month, Plan.compute({ age: 32 }, { headlineOnly: true }).retire.month);
+});
+
+test("the monthly amount for a chosen age is just enough to retire then", () => {
+  const first = plan({ targetAge: 52, planInvest: 0 });
+  const need = first.target.monthly;
+  assert.ok(need > 0);
+  assert.strictEqual(plan({ targetAge: 52, planInvest: need }).target.ok, true);
+  assert.strictEqual(plan({ targetAge: 52, planInvest: need - 1000 }).target.ok, false);
+});
+
+test("investing more and stepping it up never delays retirement", () => {
+  const month = extra => { const out = plan(extra); return out.fire ? out.fire.month : Infinity; };
+  assert.ok(month({ planInvest: 150000 }) <= month({ planInvest: 50000 }));
+  assert.ok(month({ planInvest: 50000, investStepUp: 0.1 }) <= month({ planInvest: 50000, investStepUp: 0 }));
+});
+
+test("growth is shown by asset, and money lasts longer when you stop later", () => {
+  const soon = plan({ targetAge: 40, planInvest: 60000 });
+  const late = plan({ targetAge: 60, planInvest: 60000 });
+  const row = soon.series[0];
+  assert.ok(row.equity > 0 && row.debt > 0 && row.gold > 0 && row.epf > 0 && row.nps > 0 && row.need > 0);
+  assert.ok(soon.series.some(r => r.phase === "retired"));
+  const age = value => value === null ? Infinity : value;
+  assert.ok(age(late.lasts.typical) >= age(soon.lasts.typical));
+  assert.ok(age(soon.lasts.unlucky) <= age(soon.lasts.typical));
+});
+
+test("a target age already passed means a year from now, not an empty answer", () => {
+  const out = Plan.planner({ age: 50, targetAge: 45 });
+  assert.strictEqual(out.target.age, 51);
+});
+
+test("levers say how far each change moves the date", () => {
+  const out = plan({ planInvest: 80000 });
+  const move = key => out.levers.find(lever => lever.key === key).months;
+  assert.ok(move("save") <= 0 && move("spend") <= 0);
+  assert.ok(move("markets") >= 0 && move("prices") >= 0);
+});
+
+test("turning a person off leaves out their income, holdings and investing only", () => {
+  const all = run(demo, demo.settings.fire);
+  const some = run(demo, { ...demo.settings.fire, excludeOwners: ["Priya"] });
+  assert.ok(all.owners.length >= 2 && all.owners.every(owner => owner.counted));
+  assert.strictEqual(some.owners.find(owner => owner.name === "Priya").counted, false);
+  assert.ok(some.mapping.takeHome < all.mapping.takeHome);
+  assert.ok(some.mapping.financialAssets + some.mapping.ownCash < all.mapping.financialAssets + all.mapping.ownCash);
+  assert.strictEqual(some.mapping.householdExpense, all.mapping.householdExpense);
+});
+
+test("slider and owner choices survive saving; junk does not", () => {
+  const saved = Fire.normalizeFireSettings({ excludeOwners: ["A", "A", 7, ""], edits: { planInvest: 1000, targetAge: 50, investStepUp: 0.1, takeHome: 5 } });
+  assert.deepStrictEqual(saved.excludeOwners, ["A"]);
+  assert.deepStrictEqual(saved.edits, { planInvest: 1000, investStepUp: 0.1, targetAge: 50 });
+});

@@ -25,6 +25,9 @@
     workEquity: 0.75, workDebt: 0.20, retireEquity: 0.50, retireDebt: 0.40,
     partTimeMonthly: 40000, partTimeUntil: 60, passiveMonthly: 20000,
     usePartTime: false, usePassive: false, stayPut: false,
+    /* -1 = every spare rupee is invested and clears loans early. 0 or more = only
+       this much a month goes in, stepping up yearly, and loans run to schedule. */
+    planInvest: -1, investStepUp: 0.05, targetAge: 45,
   });
 
   const pc = (key, label, min, max, step, group, guess) => ({ key, label, min, max, step, group, unit: 'pct', guess: !!guess });
@@ -56,6 +59,8 @@
     pc('retEquity', 'Equity return', 0.05, 0.16, 0.0025, 'returns', true),
     pc('retDebt', 'Debt return', 0.03, 0.10, 0.0025, 'returns', true),
     pc('retGold', 'Gold return', 0.02, 0.14, 0.0025, 'returns', true),
+    pc('retEpf', 'EPF return', 0.05, 0.10, 0.0025, 'returns', true),
+    pc('retNps', 'NPS return', 0.05, 0.14, 0.0025, 'returns', true),
     nu('successPct', 'Monte Carlo success wanted', 50, 99, 1, 'returns', false, 'percent'),
   ]);
 
@@ -77,6 +82,9 @@
     for (const c of CONTROLS) out[c.key] = Math.min(Math.max(out[c.key], c.min), Math.max(c.max, c.min));
     out.age = Math.min(Math.max(out.age, 18), 80);
     out.planAge = Math.min(Math.max(out.planAge, out.age + 5), 105);
+    out.planInvest = out.planInvest < 0 ? -1 : Math.min(out.planInvest, 1e8);
+    out.investStepUp = Math.min(Math.max(out.investStepUp, 0), 0.25);
+    out.targetAge = Math.min(Math.max(out.targetAge, 25), 75);
     return out;
   }
 
@@ -219,10 +227,12 @@
         loan.balance -= pay; pool -= pay;
       }
       /* Spare cash clears the dearest loan first, after the running SIP. */
-      for (const loan of [...loans].sort((a, b) => b.rate - a.rate)) {
-        const extra = Math.min(loan.balance, Math.max(0, pool - p.investMonthly));
-        loan.balance -= extra; pool -= extra;
-      }
+      if (p.planInvest < 0) {
+        for (const loan of [...loans].sort((a, b) => b.rate - a.rate)) {
+          const extra = Math.min(loan.balance, Math.max(0, pool - p.investMonthly));
+          loan.balance -= extra; pool -= extra;
+        }
+      } else pool = p.planInvest * Math.pow(1 + p.investStepUp, year);
       investments += pool;
       const collegeAt = Math.round((p.collegeAge - p.childAge) * 12);
       if (m === collegeAt) investments -= p.collegeCost * Math.pow(1 + p.inflEducation, m / 12);
@@ -239,19 +249,24 @@
     return `${Math.floor(n / 12)}-${String(n % 12 + 1).padStart(2, '0')}`;
   }
 
+  /* Is this month's money enough to stop? With a fixed monthly amount, loans are
+     not prepaid, so whatever is still owed has to come out of the corpus. */
+  function evaluate(p, returns, s, m, known) {
+    const t = m / 12, goal = known ? known.goal : pots(p, returns, t);
+    const bridgeNeed = known ? known.bridgeNeed : bridge(p, returns, t, goal);
+    const liquid = s.investments + s.epf;
+    const assets = liquid + s.nps;
+    const owed = p.planInvest < 0 ? 0 : s.debt;
+    const required = total(goal) + owed;
+    return { month: m, t, goal, assets, liquid, required, bridgeNeed, debt: s.debt,
+      ok: assets >= required && liquid >= bridgeNeed + owed && (p.planInvest >= 0 || s.debt < 1) };
+  }
+
   /* First month in which savings cover every pot (and the pre-60 bridge). */
   function solve(p) {
     const returns = returnPaths(p);
     const path = accumulate(p);
-    const at = m => {
-      const t = m / 12, s = path.states[m], goal = pots(p, returns, t);
-      const liquid = s.investments + s.epf;
-      const assets = liquid + s.nps;
-      const bridgeNeed = bridge(p, returns, t, goal);
-      const required = total(goal);
-      return { month: m, t, goal, assets, liquid, required, bridgeNeed, debt: s.debt,
-        ok: assets >= required && liquid >= bridgeNeed && s.debt < 1 };
-    };
+    const at = m => evaluate(p, returns, path.states[m], m);
     const last = path.deficitMonth === null ? path.states.length - 1 : path.deficitMonth - 1;
     let found = null, previous = 0;
     for (let m = 0; ; m = Math.min(last, m + 12)) {
@@ -290,6 +305,17 @@
 
   const POT_LABELS = Object.freeze({ living: 'Living', education: 'Education', health: 'Health', emergency: 'Emergency', house: 'House build', other: 'Other goals' });
 
+  /* Everything paid out in retirement year k, for a retirement t years from now. */
+  function yearSpend(p, t, k) {
+    let spend = livingSpend(p, t, k) + schoolFee(p, t + k, true) + p.floaterYearly * Math.pow(1 + p.inflMedical, t + k);
+    for (const parent of [p.parentAge1, p.parentAge2]) {
+      if (parent + t + k < p.parentsUntil) spend += p.parentsYearly / 2 * Math.pow(1 + p.inflMedical, t + k);
+    }
+    const wait = p.collegeAge - p.childAge - t;
+    if (wait >= 0 && k === Math.floor(wait)) spend += p.collegeCost * Math.pow(1 + p.inflEducation, t + wait);
+    return spend;
+  }
+
   /* Year-by-year picture: saving up to retirement, then spending with a fan. */
   function seriesFor(p, run, head) {
     const rows = [];
@@ -308,12 +334,7 @@
     const alive = new Uint8Array(PATHS).fill(1);
     const years = Math.max(0, Math.min(MAX_YEARS, Math.ceil(p.planAge - p.age - t)));
     for (let k = 0; k < years; k++) {
-      let spend = livingSpend(p, t, k) + schoolFee(p, t + k, true) + p.floaterYearly * Math.pow(1 + p.inflMedical, t + k);
-      for (const parent of [p.parentAge1, p.parentAge2]) {
-        if (parent + t + k < p.parentsUntil) spend += p.parentsYearly / 2 * Math.pow(1 + p.inflMedical, t + k);
-      }
-      const wait = p.collegeAge - p.childAge - t;
-      if (wait >= 0 && k === Math.floor(wait)) spend += p.collegeCost * Math.pow(1 + p.inflEducation, t + wait);
+      const spend = yearSpend(p, t, k);
       for (let i = 0; i < PATHS; i++) {
         wealth[i] = (wealth[i] - spend) * (1 + run.returns[i * MAX_YEARS + k]);
         if (wealth[i] < 0) { wealth[i] = 0; alive[i] = 0; }
@@ -364,7 +385,117 @@
     };
   }
 
-  const api = { DEFAULTS, CONTROLS, normalize, compute, addMonths };
+  /* ---- "How do I get there" for a chosen retirement age ---- */
+
+  const LASTS_TO = 105;
+
+  /* Money spare for investing in the first month, after spending and EMIs. */
+  function spareNow(p) {
+    const emi = p.loans.reduce((s, l) => s + Math.min(l.emi, l.balance * (1 + l.rate / 12)), 0);
+    return p.takeHome - p.nowMonthly - p.otherMonthly - emi - schoolFee(p, 0, false) / 12;
+  }
+
+  /* Smallest monthly amount (with the yearly step-up) that is enough at month m. */
+  function neededMonthly(p, returns, m) {
+    if (m <= 0) return null;
+    const probe = { ...p, planInvest: 0 };
+    const goal = pots(probe, returns, m / 12);
+    const known = { goal, bridgeNeed: bridge(probe, returns, m / 12, goal) };
+    const enough = amount => {
+      const q = { ...p, planInvest: amount }, path = accumulate(q);
+      if (path.deficitMonth !== null && path.deficitMonth <= m) return false;
+      return evaluate(q, returns, path.states[m], m, known).ok;
+    };
+    if (enough(0)) return 0;
+    let low = 0, high = 100000;
+    while (!enough(high)) { low = high; high *= 2; if (high > 1e8) return null; }
+    while (high - low > 500) { const mid = (low + high) / 2; if (enough(mid)) high = mid; else low = mid; }
+    return Math.ceil(high / 500) * 500;
+  }
+
+  /* Stop working at month m and spend. Middle path for the chart, and the age the
+     money runs out in the middle path and in a 1-in-10 bad one. null = never. */
+  function drawdown(p, returns, state, m) {
+    const t = m / 12, goal = pots(p, returns, t);
+    const start = Math.max(0, state.investments + state.epf + state.nps - goal.house - goal.other - state.debt);
+    const age = p.age + t;
+    const years = Math.max(0, Math.min(MAX_YEARS, Math.ceil(LASTS_TO - age)));
+    const wealth = new Float64Array(PATHS).fill(start);
+    const endsAt = new Float64Array(PATHS).fill(Infinity);
+    const median = [start];
+    for (let k = 0; k < years; k++) {
+      const spend = yearSpend(p, t, k);
+      for (let i = 0; i < PATHS; i++) {
+        if (endsAt[i] !== Infinity) continue;
+        if (wealth[i] < spend) { endsAt[i] = age + k + (spend > 0 ? wealth[i] / spend : 0); wealth[i] = 0; continue; }
+        wealth[i] = (wealth[i] - spend) * (1 + returns[i * MAX_YEARS + k]);
+      }
+      median.push(Float64Array.from(wealth).sort()[Math.floor((PATHS - 1) / 2)]);
+    }
+    endsAt.sort();
+    const q = f => { const v = endsAt[Math.floor(f * (PATHS - 1))]; return v === Infinity ? null : v; };
+    return { median, typical: q(0.5), unlucky: q(0.1), upTo: LASTS_TO };
+  }
+
+  const LEVERS = Object.freeze([
+    { key: 'save', label: 'Put ₹10,000 more away each month', patch: p => p.planInvest < 0
+      ? { takeHome: p.takeHome + 10000 } : { planInvest: p.planInvest + 10000 } },
+    { key: 'spend', label: 'Plan to live on 10% less in retirement', patch: p => ({ retireMonthly: p.retireMonthly * 0.9, stayMonthly: p.stayMonthly * 0.9 }) },
+    { key: 'raise', label: 'Salary grows 2 points faster a year', patch: p => ({ salaryGrowth: p.salaryGrowth + 0.02 }) },
+    { key: 'markets', label: 'Risk: equity earns 2 points less', patch: p => ({ retEquity: p.retEquity - 0.02 }) },
+    { key: 'prices', label: 'Risk: prices rise 1 point faster', patch: p => ({ inflCpi: p.inflCpi + 0.01, inflRetireCity: p.inflRetireCity + 0.01 }) },
+  ]);
+
+  function planner(input) {
+    const p = normalize(input);
+    const run = solve(p);
+    const head = outcome(p, run);
+    const last = run.path.states.length - 1;
+    /* A target already passed means "a year from now". */
+    const wanted = p.targetAge > p.age ? p.targetAge : Math.ceil(p.age) + 1;
+    const targetMonth = Math.max(0, Math.min(last, Math.round((wanted - p.age) * 12)));
+    const target = run.at(targetMonth);
+    const short = run.path.deficitMonth !== null && run.path.deficitMonth <= targetMonth;
+    const money = drawdown(p, run.returns, run.path.states[targetMonth], targetMonth);
+    const deflate = m => Math.pow(1 + p.inflCpi, m / 12);
+    const split = (value, equity, debt) => ({ equity: value * equity, debt: value * debt, gold: value * Math.max(0, 1 - equity - debt) });
+
+    const rows = [];
+    const work = m => {
+      const s = run.path.states[m], f = deflate(m);
+      const mix = split(Math.max(0, s.investments) / f, p.workEquity, p.workDebt);
+      rows.push({ age: p.age + m / 12, date: addMonths(p.startMonth, m), phase: 'work', ...mix, epf: s.epf / f, nps: s.nps / f,
+        need: run.at(m).required / f });
+    };
+    for (let m = 0; m < targetMonth; m += 12) work(m);
+    work(targetMonth);
+    money.median.forEach((value, k) => {
+      const m = targetMonth + k * 12, age = p.age + m / 12;
+      if (k === 0 || age > p.planAge + 1) return;
+      rows.push({ age, date: addMonths(p.startMonth, m), phase: 'retired', ...split(value / deflate(m), p.retireEquity, p.retireDebt), epf: 0, nps: 0, need: null });
+    });
+
+    const base = head.retire ? head.retire.month : null;
+    const levers = LEVERS.map(lever => {
+      const q = normalize({ ...p, ...lever.patch(p) });
+      const o = outcome(q, solve(q));
+      const month = o.retire ? o.retire.month : null;
+      return { key: lever.key, label: lever.label, age: o.retire ? o.retire.age : null,
+        months: month === null || base === null ? null : month - base };
+    });
+
+    return {
+      inputs: p, status: head.status, fire: head.retire, spare: spareNow(p),
+      target: { age: p.age + targetMonth / 12, date: addMonths(p.startMonth, targetMonth), ok: target.ok && !short,
+        have: target.assets / deflate(targetMonth), need: target.required / deflate(targetMonth),
+        bridgeShort: target.assets >= target.required && !target.ok, monthly: neededMonthly(p, run.returns, targetMonth) },
+      lasts: { typical: money.typical, unlucky: money.unlucky, upTo: money.upTo },
+      retireStart: { age: p.age + targetMonth / 12, ...split(money.median[0] / deflate(targetMonth), p.retireEquity, p.retireDebt), epf: 0, nps: 0 },
+      series: rows, levers,
+    };
+  }
+
+  const api = { DEFAULTS, CONTROLS, normalize, compute, planner, addMonths };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.FirePlanModel = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

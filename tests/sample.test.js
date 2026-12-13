@@ -206,6 +206,7 @@ test("sample: spending groups visibly demonstrate top six plus Other", () => {
 
 test("demo data carries FIRE settings for the planner page", () => {
   const fire = require("../samples/demo-finances.json").settings.fire;
+  assert.ok(fire.plan.targetAge > 0, "demo shows the planner's chosen age");
   assert.ok(fire && fire.plan.collegeCost > 0 && fire.plan.houseCost > 0 && fire.plan.parentsYearly > 0);
 });
 

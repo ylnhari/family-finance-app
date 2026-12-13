@@ -10,6 +10,10 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **Your path to FIRE** at the top of the FIRE page: sliders for monthly investing, yearly increase,
+  retirement age and budget, inflation and returns (equity, debt, gold, EPF, NPS), and toggles for whose
+  money counts. Shows the FIRE age, projected against needed at the chosen age, the monthly amount
+  needed for it, a by-asset growth chart, how long the money lasts and what moves the date.
 - **Import a saved Fold snapshot (holdings and loans) into your records without double counting. Sync from Fold (not working yet: Fold refuses this client's registration with HTTP 403)** on the FIRE page: sign in on Fold's own page, then pull balances, investments and
   spending with read-only tools, on demand or daily. Tokens and data stay in the gitignored data folder.
   Your records are not changed yet. Needs a Fold plan that includes Fold MCP.
