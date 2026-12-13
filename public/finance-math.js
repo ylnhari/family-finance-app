@@ -6,6 +6,44 @@
 /* numeric coercion: strips commas/spaces, non-numbers -> 0 */
 const num = v => { const n = parseFloat(String(v).replace(/[,\s]/g, "")); return isFinite(n) ? n : 0; };
 
+/* Home cash-flow proportions. Display widths use the larger of in-hand or
+   outflow, so overspending remains visible instead of being clipped at 100%. */
+function cashflowShares(values) {
+  const v = values || {};
+  const inHand = Math.max(0, num(v.inHand));
+  const spent = Math.max(0, num(v.spent));
+  const invested = Math.max(0, num(v.invested));
+  const outflow = spent + invested;
+  const left = inHand - outflow;
+  const overspent = Math.max(0, -left);
+  const scale = Math.max(inHand, outflow, 1);
+  const share = amount => inHand > 0 ? amount / inHand : null;
+  return {
+    inHand, spent, invested, outflow, left, overspent, scale,
+    spentShare: share(spent),
+    investedShare: share(invested),
+    leftShare: share(Math.max(0, left)),
+    overspentShare: share(overspent),
+    spentWidth: spent / scale,
+    investedWidth: invested / scale,
+    leftWidth: Math.max(0, left) / scale,
+    incomeMarker: inHand / scale,
+  };
+}
+
+/* Goal funding is based only on explicitly saved money. A planned down payment
+   is deliberately ignored. Fulfilled goals display as 100%, while an open goal
+   with no saved-so-far value returns null rather than an invented zero rate. */
+function goalFunding(goal) {
+  const g = goal || {};
+  const hasMarketTarget = g.currentMarketValue !== null && g.currentMarketValue !== undefined && String(g.currentMarketValue).trim() !== "";
+  const target = Math.max(0, num(hasMarketTarget ? g.currentMarketValue : g.value));
+  const hasSavings = g.savedSoFar !== null && g.savedSoFar !== undefined && String(g.savedSoFar).trim() !== "";
+  const saved = hasSavings ? Math.max(0, num(g.savedSoFar)) : null;
+  const funded = g.fulfilled ? 1 : (hasSavings && target > 0 ? Math.min(saved / target, 1) : null);
+  return { target, saved, hasSavings, funded };
+}
+
 /* Expense sections can also record support that comes from outside the
    household.  Keep the legacy labels recognized while allowing the UI to
    explicitly mark any section as external help.  Such rows are displayed as
@@ -347,7 +385,7 @@ function findLikelyDuplicateRows(portfolio, tolerance) {
 /* Node test access only — ignored in the browser */
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    num, calcEMI, outstandingFromEMI, amortSchedule, monthsSince, loanState,
+    num, cashflowShares, goalFunding, calcEMI, outstandingFromEMI, amortSchedule, monthsSince, loanState,
     validAmount, incomeTotalsForYear, computeGoldGain, computeGoldInvested, maturityInfo,
     isExternalHelpGroup, isExternalHelpEntry, externalHelpTotal, expenseTotal,
     expenseGroupTotals,

@@ -78,8 +78,8 @@ function makeTestDB(overrides = {}) {
       { id: "l2", name: "Closed Loan", principal: 200000, annualRate: 0.1, tenureMonths: 24, emi: 9000, status: "closed" },
     ],
     goals: [
-      { id: "go1", name: "Goal One", type: "Home", value: 500000, fulfilled: false },
-      { id: "go2", name: "Goal Two", type: "Travel", value: 100000, fulfilled: true },
+      { id: "go1", name: "Goal One", type: "Home", value: 500000, savedSoFar: 125000, downPayment: 400000, fulfilled: false },
+      { id: "go2", name: "Goal Two", type: "Travel", value: 100000, savedSoFar: null, fulfilled: true },
     ],
     snapshots: [],
     ...overrides,
@@ -135,6 +135,23 @@ test("topSpendingGroups returns six largest groups plus an aggregated Other row"
   assert.deepEqual(topSpendingGroups({ Food: 20, Rent: 80 }).map(row => row.label), ["Rent", "Food"]);
 });
 
+test("home allocation palette has distinct CSS-variable colours in both themes", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const css = fs.readFileSync(path.join(__dirname, "..", "public", "style.css"), "utf8");
+  const app = fs.readFileSync(path.join(__dirname, "..", "public", "app.js"), "utf8");
+  const light = css.match(/:root\{([\s\S]*?)\n\}/)[1];
+  const dark = css.match(/:root\[data-theme="dark"\]\{([\s\S]*?)\n\}/)[1];
+  for (const [theme, block] of [["light", light], ["dark", dark]]) {
+    const colors = [...block.matchAll(/--home-chart-\d+:(#[0-9a-f]{6})/gi)].map(match => match[1].toLowerCase());
+    assert.equal(colors.length, 10, `${theme} theme exposes ten home chart colours`);
+    assert.equal(new Set(colors).size, colors.length, `${theme} home chart colours are distinct`);
+  }
+  for (let i = 1; i <= 10; i++) assert.match(app, new RegExp(`var\\(--home-chart-${i}\\)`));
+  const homeSvg = app.slice(app.indexOf("function renderNetWorthTrendSVG"), app.indexOf("function renderHomeWidget"));
+  assert.doesNotMatch(homeSvg, /(?:stroke|fill)="#[0-9a-f]/i, "home SVG colours come from CSS variables");
+});
+
 test("asset allocation and goal progress money math stays pure and sorted", () => {
   const db = makeTestDB();
   assert.deepEqual(computeAssetAllocation(db), [
@@ -147,27 +164,33 @@ test("asset allocation and goal progress money math stays pure and sorted", () =
   assert.equal(goals.openGoals.length, 1);
   assert.equal(goals.openTarget, 500000);
   assert.equal(goals.completionRate, 0.5);
+  assert.equal(goals.goalProgress.find(row => row.goal.id === "go1").funded, 0.25);
+  assert.equal(goals.goalProgress.find(row => row.goal.id === "go2").funded, 1);
+  assert.notEqual(goals.goalProgress.find(row => row.goal.id === "go1").saved, 400000,
+    "planned down payment must not be treated as saved money");
 });
 
 test("emiLoadInsight warns strictly above 40% of in-hand and stays calm at or below 40%", () => {
   const high = emiLoadInsight({ inHand: 100000, emiTotal: 45000, activeLoanCount: 2 });
   assert.equal(high.warning, true);
-  assert.equal(high.tone, "warn");
+  assert.equal(high.tone, "watch");
+  assert.equal(high.icon, "!");
+  assert.equal(high.sentence, "Loan payments use 45.0% of your in-hand income.");
   assert.match(high.explanation, /40%/);
 
   const exact40 = emiLoadInsight({ inHand: 100000, emiTotal: 40000, activeLoanCount: 1 });
   assert.equal(exact40.warning, false);
 
   const zero = emiLoadInsight({ inHand: 100000, emiTotal: 0, activeLoanCount: 0 });
-  assert.equal(zero.tone, "pos");
+  assert.equal(zero.tone, "good");
   assert.equal(zero.warning, false);
 });
 
 test("savingsRateBand classifies negative, thin, moderate, healthy, and strong", () => {
-  assert.equal(savingsRateBand(-0.05).tone, "neg");
-  assert.equal(savingsRateBand(0.05).tone, "warn");
+  assert.equal(savingsRateBand(-0.05).tone, "watch");
+  assert.equal(savingsRateBand(0.05).tone, "watch");
   assert.equal(savingsRateBand(0.15).tone, "neutral");
-  assert.equal(savingsRateBand(0.25).tone, "pos");
+  assert.equal(savingsRateBand(0.25).tone, "good");
   assert.equal(savingsRateBand(0.40).band, "Strong (35%+)");
 });
 
@@ -179,6 +202,7 @@ test("biggestCostSection, investmentShare, outsideHelp, topSpendDimension, and g
   assert.equal(big.group, "Housing");
   assert.equal(big.amount, 30000);
   assert.equal(big.number, "35.3%");
+  assert.equal(big.sentence, "Housing is 35.3% of total monthly outflow.");
 
   const inv = investmentShareInsight(totals);
   assert.equal(inv.number, "20.0%");
@@ -198,11 +222,11 @@ test("biggestCostSection, investmentShare, outsideHelp, topSpendDimension, and g
 test("momOutflowInsight and computeNetWorthTrend show honest empty state with <2 snapshots and trends with >=2", () => {
   const emptyMom = momOutflowInsight([]);
   assert.equal(emptyMom.isEmpty, true);
-  assert.equal(emptyMom.number, "0/2 months");
+  assert.equal(emptyMom.number, "0 of 2");
 
   const oneMom = momOutflowInsight([{ month: "2026-10", outflow: 80000, netWorth: 100000 }]);
   assert.equal(oneMom.isEmpty, true);
-  assert.equal(oneMom.number, "1/2 months");
+  assert.equal(oneMom.number, "1 of 2");
 
   const twoSnaps = [
     { month: "2026-11", outflow: 110000, netWorth: 520000 },
@@ -210,7 +234,10 @@ test("momOutflowInsight and computeNetWorthTrend show honest empty state with <2
   ];
   const mom = momOutflowInsight(twoSnaps);
   assert.equal(mom.isEmpty, false);
-  assert.equal(mom.number, "+10.0%");
+  assert.equal(mom.number, "10.0%");
+  assert.equal(mom.tone, "watch");
+  assert.equal(mom.icon, "↑");
+  assert.equal(mom.sentence, "Monthly outflow rose 10.0% versus last month.");
   assert.equal(mom.fromMonth, "2026-10");
   assert.equal(mom.toMonth, "2026-11");
 
@@ -225,6 +252,17 @@ test("momOutflowInsight and computeNetWorthTrend show honest empty state with <2
   assert.equal(trend.points[1].month, "2026-11");
 });
 
+test("a fall in monthly outflow is a good, down-arrow insight", () => {
+  const down = momOutflowInsight([
+    { month: "2026-10", outflow: 100000 },
+    { month: "2026-11", outflow: 90000 },
+  ]);
+  assert.equal(down.number, "10.0%");
+  assert.equal(down.tone, "good");
+  assert.equal(down.icon, "↓");
+  assert.equal(down.sentence, "Monthly outflow fell 10.0% versus last month.");
+});
+
 test("computeNetWorthTrend reports month-over-month change, not the full history change", () => {
   const trend = computeNetWorthTrend([
     { month: "2026-09", netWorth: 100000 },
@@ -236,7 +274,7 @@ test("computeNetWorthTrend reports month-over-month change, not the full history
   assert.equal(trend.previous.month, "2026-10");
 });
 
-test("computeHomeInsights returns at most 4 plain headline cards and respects hideValues masking", () => {
+test("computeHomeInsights returns at most 4 inline-figure sentences and neutralizes hidden values", () => {
   const db = makeTestDB({
     snapshots: [
       { month: "2026-10", netWorth: 100000, assets: 500000, liabilities: 400000, inHand: 100000, outflow: 90000, investments: 20000, byGroup: {} },
@@ -245,18 +283,27 @@ test("computeHomeInsights returns at most 4 plain headline cards and respects hi
   });
   const cards = computeHomeInsights(db);
   assert.equal(cards.length, 4);
-  assert.ok(cards.every(c => typeof c.headline === "string" && /[.!]$/.test(c.headline)));
+  assert.ok(cards.every(c => typeof c.sentence === "string" && /[.!]$/.test(c.sentence)));
+  assert.ok(cards.every(c => c.sentence.includes(c.number)), "each sentence contains its figure inline");
+  assert.ok(cards.every(c => ["good", "watch", "neutral"].includes(c.tone)));
   assert.ok(cards.some(c => c.id === "mom-outflow" && !c.isEmpty));
 
-  const hidden = computeHomeInsights(db, { hideValues: true });
+  const hidden = computeHomeInsights(db, {
+    hideValues: true,
+    formatMoney: value => `LEAK-${value}`,
+    formatPct: value => `LEAK-${value}`,
+  });
   for (const c of hidden) {
     assert.ok(!/\d/.test(c.number), `expected masked number, got ${c.number}`);
     assert.ok(c.number.includes("•••"), `expected mask characters in ${c.number}`);
-    const cleaned = c.explanation
-      .replace(/\b20\d{2}-\d{2}\b/g, "")
-      .replace(/\b40%/g, "")
-      .replace(/\b\d+\s+active loan\(s\)/g, "");
-    assert.ok(!/\d/.test(cleaned), `expected masked amounts in explanation, got ${c.explanation}`);
+    assert.equal(c.tone, "neutral");
+    assert.equal(c.icon, "•");
+    assert.ok(c.sentence.includes(c.number), `hidden sentence must contain its masked figure: ${c.sentence}`);
+    assert.doesNotMatch(c.sentence, /rose|fell|overspent|exceeded/i);
+    assert.doesNotMatch(c.sentence, /LEAK/);
+    assert.equal(c.explanation, c.sentence);
+    assert.equal(c.badge, "Values hidden");
+    assert.equal(c.warning, false);
   }
 });
 
@@ -308,4 +355,5 @@ test("browser load: classic scripts share finance-math's const bindings", () => 
     vm.runInContext(fs.readFileSync(file, "utf8"), context, { filename: name });
   }
   assert.equal(vm.runInContext("computeHomeTotals({}).netWorth", context), 0);
+  assert.equal(vm.runInContext("computeGoalsProgress({goals:[{value:100,savedSoFar:25}]}).goalProgress[0].funded", context), 0.25);
 });

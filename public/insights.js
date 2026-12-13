@@ -7,8 +7,9 @@ const _fm = (typeof module !== "undefined" && module.exports && typeof require =
   ? require("./finance-math.js")
   // In the browser, finance-math.js declares these with `const`, which other
   // scripts can see by name but which are not properties of globalThis.
-  : { num, incomeTotalsForYear, expenseTotal, externalHelpTotal, expenseGroupTotals,
-      loanState, computeGoldGain, isExternalHelpEntry };
+  : { num, cashflowShares, goalFunding, incomeTotalsForYear, expenseTotal,
+      externalHelpTotal, expenseGroupTotals, loanState, computeGoldGain,
+      isExternalHelpEntry };
 
 const MAX_SNAPSHOTS = 120;
 const EMI_WARNING_THRESHOLD = 0.40;
@@ -172,15 +173,17 @@ function computeAssetAllocation(db) {
 function computeGoalsProgress(db) {
   const goals = Array.isArray(db && db.goals) ? db.goals : [];
   const doneCount = goals.filter(goal => goal && goal.fulfilled).length;
-  const openGoals = goals.filter(goal => goal && !goal.fulfilled)
-    .slice()
+  const orderedGoals = goals.slice()
     .sort((a, b) => String(a.estimatedDate || "2999").localeCompare(String(b.estimatedDate || "2999")));
+  const openGoals = orderedGoals.filter(goal => goal && !goal.fulfilled);
   return {
     goals,
+    orderedGoals,
+    goalProgress: orderedGoals.map(goal => ({ goal, ..._fm.goalFunding(goal) })),
     doneCount,
     openGoals,
     completionRate: goals.length ? doneCount / goals.length : 0,
-    openTarget: openGoals.reduce((sum, goal) => sum + Math.max(0, _fm.num(goal.currentMarketValue || goal.value)), 0),
+    openTarget: openGoals.reduce((sum, goal) => sum + _fm.goalFunding(goal).target, 0),
   };
 }
 
@@ -230,90 +233,105 @@ function recordMonthlySnapshot(snapshots, db, monthOrDate, maxSnapshots = MAX_SN
 function _makeFmt(opts) {
   const o = opts || {};
   const hideValues = Boolean(o.hideValues);
-  const formatMoney = typeof o.formatMoney === "function"
-    ? o.formatMoney
-    : (v => hideValues ? "••••" : "₹" + Math.round(_fm.num(v)).toLocaleString("en-IN"));
-  const formatPct = typeof o.formatPct === "function"
-    ? o.formatPct
-    : (v => hideValues ? "•••" : (isFinite(v) ? (v * 100).toFixed(1) + "%" : "–"));
+  const formatMoney = hideValues
+    ? (() => "••••")
+    : (typeof o.formatMoney === "function"
+        ? o.formatMoney
+        : (v => "₹" + Math.round(_fm.num(v)).toLocaleString("en-IN")));
+  const formatPct = hideValues
+    ? (() => "•••")
+    : (typeof o.formatPct === "function"
+        ? o.formatPct
+        : (v => isFinite(v) ? (v * 100).toFixed(1) + "%" : "–"));
   return { money: formatMoney, pct: formatPct, hideValues };
 }
 
+function _insightCard(base, fmt, tone, icon, sentence, hiddenSentence) {
+  const hidden = fmt.hideValues;
+  return {
+    ...base,
+    badge: hidden ? "Values hidden" : base.badge,
+    warning: hidden ? false : base.warning,
+    tone: hidden ? "neutral" : tone,
+    icon: hidden ? "•" : icon,
+    explanation: hidden ? hiddenSentence : base.explanation,
+    sentence: hidden ? hiddenSentence : sentence,
+    headline: hidden ? hiddenSentence : sentence,
+  };
+}
+
 function savingsRateBand(rate) {
-  if (!isFinite(rate)) return { band: "No income", tone: "muted" };
-  if (rate < 0) return { band: "Overspending", tone: "neg" };
-  if (rate < 0.10) return { band: "Thin (<10%)", tone: "warn" };
+  if (!isFinite(rate)) return { band: "No income", tone: "neutral" };
+  if (rate < 0) return { band: "Overspending", tone: "watch" };
+  if (rate < 0.10) return { band: "Thin (<10%)", tone: "watch" };
   if (rate < 0.20) return { band: "Moderate (10–20%)", tone: "neutral" };
-  if (rate < 0.35) return { band: "Healthy (20–35%)", tone: "pos" };
-  return { band: "Strong (35%+)", tone: "pos" };
+  if (rate < 0.35) return { band: "Healthy (20–35%)", tone: "good" };
+  return { band: "Strong (35%+)", tone: "good" };
 }
 
 function savingsRateInsight(totals, opts) {
   if (!totals || totals.inHand <= 0) return null;
   const fmt = _makeFmt(opts);
   const bandInfo = savingsRateBand(totals.savingsRate);
-  return {
+  return _insightCard({
     id: "savings-rate",
     title: "Savings rate",
     number: fmt.pct(totals.savingsRate),
     badge: bandInfo.band,
-    tone: bandInfo.tone,
     value: totals.savingsRate,
     explanation: totals.savingsRate < 0
       ? `Living expenses and EMIs exceed in-hand by ${fmt.money(-totals.savings)}.`
       : `${fmt.money(totals.savings)} kept (investments + surplus) out of ${fmt.money(totals.inHand)} in-hand.`,
-    headline: totals.savingsRate < 0
-      ? "Monthly outgo is higher than in-hand income."
-      : "You kept part of this month's in-hand income.",
-  };
+  }, fmt, bandInfo.tone, bandInfo.tone === "good" ? "✓" : (bandInfo.tone === "watch" ? "!" : "•"),
+  totals.savingsRate < 0
+    ? `Monthly outflow exceeded in-hand income by ${fmt.money(-totals.savings)}.`
+    : `You kept ${fmt.pct(totals.savingsRate)} of your in-hand income this month.`,
+  `Your monthly savings rate is ${fmt.pct(totals.savingsRate)}.`);
 }
 
 function emiLoadInsight(totals, opts) {
   if (!totals || (totals.inHand <= 0 && totals.emiTotal <= 0)) return null;
   const fmt = _makeFmt(opts);
   if (totals.inHand <= 0) {
-    return {
+    return _insightCard({
       id: "emi-load",
       title: "EMI load",
       number: fmt.money(totals.emiTotal),
       badge: "No in-hand income",
-      tone: "warn",
       value: totals.emiTotal,
       warning: true,
       explanation: `${totals.activeLoanCount} active loan(s) with no monthly in-hand income recorded yet.`,
-      headline: "Active loan payments need an income baseline.",
-    };
+    }, fmt, "watch", "!", `Active loan payments total ${fmt.money(totals.emiTotal)} without an in-hand baseline.`,
+    `Active loan payments total ${fmt.money(totals.emiTotal)} without an in-hand baseline.`);
   }
   const share = totals.emiTotal / totals.inHand;
   const high = share > EMI_WARNING_THRESHOLD;
   if (totals.emiTotal <= 0) {
-    return {
+    return _insightCard({
       id: "emi-load",
       title: "EMI load",
       number: fmt.pct(0),
       badge: "Debt-free",
-      tone: "pos",
       value: 0,
       warning: false,
       explanation: "Zero active loan EMIs against your monthly in-hand income.",
-      headline: "No active loan payments reduce your in-hand income.",
-    };
+    }, fmt, "good", "✓", `Active loan payments use ${fmt.pct(0)} of your in-hand income.`,
+    `Active loan payments use ${fmt.pct(0)} of your in-hand income.`);
   }
-  return {
+  const tone = high ? "watch" : (share > 0.25 ? "neutral" : "good");
+  return _insightCard({
     id: "emi-load",
     title: "EMI share of in-hand",
     number: fmt.pct(share),
     badge: high ? "Above 40% warning" : "Under 40% cap",
-    tone: high ? "warn" : (share > 0.25 ? "neutral" : "pos"),
     value: share,
     warning: high,
     explanation: high
       ? `Warning: ${fmt.money(totals.emiTotal)} across ${totals.activeLoanCount} loan(s) exceeds 40% of in-hand.`
       : `${fmt.money(totals.emiTotal)} across ${totals.activeLoanCount} active loan(s) — within healthy limits.`,
-    headline: high
-      ? "Loan payments take a high share of in-hand income."
-      : "Loan payments take a manageable share of in-hand income.",
-  };
+  }, fmt, tone, high ? "!" : (tone === "good" ? "✓" : "•"),
+  `Loan payments use ${fmt.pct(share)} of your in-hand income.`,
+  `Loan payments use ${fmt.pct(share)} of your in-hand income.`);
 }
 
 function biggestCostSectionInsight(totals, opts) {
@@ -325,18 +343,19 @@ function biggestCostSectionInsight(totals, opts) {
   const [group, amount] = entries[0];
   const share = amount / totals.outflow;
   const fmt = _makeFmt(opts);
-  return {
+  const tone = share > 0.45 ? "watch" : "neutral";
+  return _insightCard({
     id: "top-section",
     title: "Biggest cost section",
     number: fmt.pct(share),
     badge: group,
-    tone: share > 0.45 ? "warn" : "neutral",
     value: share,
     group,
     amount,
     explanation: `${group} is ${fmt.money(amount)}/mo — the largest share of ${fmt.money(totals.outflow)} outflow.`,
-    headline: `${group} is your largest spending group.`,
-  };
+  }, fmt, tone, tone === "watch" ? "!" : "•",
+  `${group} is ${fmt.pct(share)} of total monthly outflow.`,
+  `${group} is ${fmt.pct(share)} of total monthly outflow.`);
 }
 
 function investmentShareInsight(totals, opts) {
@@ -344,34 +363,34 @@ function investmentShareInsight(totals, opts) {
   const fmt = _makeFmt(opts);
   const share = totals.invInHand / totals.inHand;
   const payroll = Math.max(0, totals.totalMonthlyInvestments - totals.invInHand);
-  return {
+  const tone = share >= 0.20 ? "good" : "neutral";
+  return _insightCard({
     id: "investment-share",
     title: "Investment share",
     number: fmt.pct(share),
     badge: share >= 0.20 ? "Strong commitment" : "Of in-hand",
-    tone: share >= 0.20 ? "pos" : "neutral",
     value: share,
     explanation: payroll > 0
       ? `${fmt.money(totals.invInHand)} from in-hand (+ ${fmt.money(payroll)} payroll PF/NPS) invested monthly.`
       : `${fmt.money(totals.invInHand)} of your ${fmt.money(totals.inHand)} monthly in-hand goes to investments.`,
-    headline: "You invest this share of in-hand income each month.",
-  };
+  }, fmt, tone, tone === "good" ? "✓" : "•",
+  `You invest ${fmt.pct(share)} of in-hand income each month.`,
+  `Your monthly investment share is ${fmt.pct(share)} of in-hand income.`);
 }
 
 function outsideHelpInsight(totals, opts) {
   if (!totals || totals.outsideHelp <= 0 || totals.pureExpenses <= 0) return null;
   const fmt = _makeFmt(opts);
   const share = totals.outsideHelp / totals.pureExpenses;
-  return {
+  return _insightCard({
     id: "outside-help",
     title: "Outside help share",
     number: fmt.pct(Math.min(1, share)),
     badge: "Support recorded",
-    tone: "neutral",
     value: share,
     explanation: `${fmt.money(totals.outsideHelp)} potential outside help could offset ${fmt.money(Math.min(totals.outsideHelp, totals.pureExpenses))} of expenses.`,
-    headline: "Outside help could cover this share of living expenses.",
-  };
+  }, fmt, "neutral", "•", `Outside help could cover ${fmt.pct(Math.min(1, share))} of living expenses.`,
+  `Outside help could cover ${fmt.pct(Math.min(1, share))} of living expenses.`);
 }
 
 function topSpendDimensionInsight(db, totals, opts) {
@@ -400,16 +419,15 @@ function topSpendDimensionInsight(db, totals, opts) {
   if (!top) return null;
   const fmt = _makeFmt(opts);
   const denom = (totals && totals.pureExpenses) || top.amount;
-  return {
+  return _insightCard({
     id: "top-spend-tag",
     title: `Top ${top.kind.toLowerCase()} spend`,
     number: fmt.money(top.amount),
     badge: top.name,
-    tone: "neutral",
     value: top.amount,
     explanation: `${top.name} accounts for ${fmt.pct(top.amount / denom)} of tracked living expenses.`,
-    headline: `${top.name} has the highest tagged ${top.kind.toLowerCase()} spend.`,
-  };
+  }, fmt, "neutral", "•", `${top.name} accounts for ${fmt.money(top.amount)} of tagged ${top.kind.toLowerCase()} spending.`,
+  `${top.name} accounts for ${fmt.money(top.amount)} of tagged ${top.kind.toLowerCase()} spending.`);
 }
 
 function goalsSummaryInsight(db, opts) {
@@ -419,62 +437,56 @@ function goalsSummaryInsight(db, opts) {
   const fulfilled = goals.filter(g => g && g.fulfilled).length;
   const openGoals = goals.filter(g => g && !g.fulfilled);
   const openValue = openGoals.reduce((s, g) => s + _fm.num(g.currentMarketValue || g.value), 0);
-  return {
+  const tone = openGoals.length === 0 ? "good" : "neutral";
+  const number = fmt.hideValues ? "••• of •••" : `${fulfilled} of ${goals.length}`;
+  return _insightCard({
     id: "goals-status",
     title: "Goals status",
-    number: fmt.hideValues ? "•••" : `${fulfilled} of ${goals.length}`,
+    number,
     badge: openGoals.length ? `${openGoals.length} open` : "All funded",
-    tone: openGoals.length === 0 ? "pos" : "neutral",
     value: goals.length ? fulfilled / goals.length : 0,
     explanation: openGoals.length
       ? `${openGoals.length} open goal(s) totaling ${fmt.money(openValue)} ahead.`
       : "Every recorded family goal is marked fulfilled.",
-    headline: openGoals.length
-      ? "Some recorded goals are still open."
-      : "Every recorded goal is marked fulfilled.",
-  };
+  }, fmt, tone, tone === "good" ? "✓" : "•", `${number} goals are fulfilled.`,
+  `${number} goals are fulfilled.`);
 }
 
 function momOutflowInsight(snapshots, opts) {
   const fmt = _makeFmt(opts);
   const clean = _cleanSnapshots(snapshots);
   if (clean.length < 2) {
-    return {
+    const number = fmt.hideValues ? "••• of •••" : `${clean.length} of 2`;
+    return _insightCard({
       id: "mom-outflow",
       title: "Outflow vs last month",
-      number: fmt.hideValues ? "•••" : `${clean.length}/2 months`,
+      number,
       badge: "Needs 2+ snapshots",
-      tone: "muted",
       isEmpty: true,
       value: null,
       explanation: "Save changes in 2 separate calendar months to track month-over-month outflow.",
-      headline: "Month-over-month outflow needs two saved snapshots.",
-    };
+    }, fmt, "neutral", "•", `Month-over-month outflow has ${number} saved snapshots.`,
+    `Month-over-month outflow has ${number} saved snapshots.`);
   }
   const prev = clean[clean.length - 2];
   const curr = clean[clean.length - 1];
   const delta = _fm.num(curr.outflow) - _fm.num(prev.outflow);
   const pct = _fm.num(prev.outflow) > 0 ? delta / _fm.num(prev.outflow) : null;
-  let numberStr;
-  if (fmt.hideValues) {
-    numberStr = "•••";
-  } else if (pct !== null) {
-    const sign = delta > 0 ? "+" : (delta < 0 ? "-" : "");
-    numberStr = sign + fmt.pct(Math.abs(pct));
-  } else {
-    numberStr = fmt.money(delta);
-  }
-  const tone = fmt.hideValues ? "neutral" : (delta < -0.5 ? "pos" : (delta > 0.5 ? "warn" : "neutral"));
+  const numberStr = pct !== null ? fmt.pct(Math.abs(pct)) : fmt.money(Math.abs(delta));
+  const tone = delta < -0.5 ? "good" : (delta > 0.5 ? "watch" : "neutral");
+  const icon = delta < -0.5 ? "↓" : (delta > 0.5 ? "↑" : "→");
   const badge = fmt.hideValues
-    ? `vs ${prev.month}`
-    : (delta < -0.5 ? `Down vs ${prev.month}` : (delta > 0.5 ? `Up vs ${prev.month}` : `Flat vs ${prev.month}`));
+    ? "Versus last month"
+    : (delta < -0.5 ? "Down vs last month" : (delta > 0.5 ? "Up vs last month" : "Flat vs last month"));
   const absDelta = fmt.money(Math.abs(delta));
-  return {
+  const sentence = Math.abs(delta) < 0.5
+    ? `Monthly outflow stayed flat at ${fmt.money(curr.outflow)} versus last month.`
+    : `Monthly outflow ${delta > 0 ? "rose" : "fell"} ${numberStr} versus last month.`;
+  return _insightCard({
     id: "mom-outflow",
     title: "Outflow vs last month",
     number: numberStr,
     badge,
-    tone,
     isEmpty: false,
     value: pct,
     delta,
@@ -485,10 +497,7 @@ function momOutflowInsight(snapshots, opts) {
       : (Math.abs(delta) < 0.5
           ? `Monthly outflow stayed steady at ${fmt.money(curr.outflow)} (${prev.month} to ${curr.month}).`
           : `Outflow ${delta > 0 ? "rose" : "fell"} by ${absDelta} from ${prev.month} to ${curr.month}.`),
-    headline: Math.abs(delta) < 0.5
-      ? "Monthly outflow stayed steady versus the prior snapshot."
-      : `Monthly outflow ${delta > 0 ? "rose" : "fell"} versus the prior snapshot.`,
-  };
+  }, fmt, tone, icon, sentence, `Monthly outflow changed by ${fmt.pct(pct === null ? 0 : Math.abs(pct))} versus last month.`);
 }
 
 function computeHomeInsights(db, opts) {

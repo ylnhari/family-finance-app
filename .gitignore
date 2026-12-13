@@ -27,6 +27,7 @@ tools/e2e/shots/
 
 # Codex remote attachments may contain private screenshots or identifiers
 .codex-remote-attachments/
+.codex-attachments/
 
 # OS / editor noise
 .DS_Store

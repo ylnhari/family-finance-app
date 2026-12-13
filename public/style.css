@@ -6,8 +6,14 @@
   --shadow:0 1px 3px rgba(20,30,60,.08),0 4px 14px rgba(20,30,60,.05);
   --chart-1:#2456e6; --chart-2:#12a06b; --chart-3:#e6a323; --chart-4:#d6493f; --chart-5:#7a4fd6;
   --chart-6:#1799c6; --chart-7:#c64f9b; --chart-8:#5b7a99; --chart-9:#8aa632; --chart-10:#d97742;
-  --home-chart-1:#2456e6; --home-chart-2:#4770e9; --home-chart-3:#6c8aed;
-  --home-chart-4:#90a5f1; --home-chart-5:#b4c1f5; --home-chart-6:#d8ddf9;
+  --home-chart-1:#2456e6; --home-chart-2:#12a06b; --home-chart-3:#e6a323;
+  --home-chart-4:#d6493f; --home-chart-5:#7a4fd6; --home-chart-6:#1799c6;
+  --home-chart-7:#c64f9b; --home-chart-8:#5b7a99; --home-chart-9:#8aa632; --home-chart-10:#d97742;
+  --insight-good:var(--green); --insight-good-soft:var(--green-soft);
+  --insight-watch:var(--amber); --insight-watch-soft:var(--amber-soft);
+  --insight-neutral:var(--accent); --insight-neutral-soft:var(--accent-soft);
+  --cash-spent:var(--home-chart-4); --cash-invested:var(--home-chart-1);
+  --cash-left:var(--home-chart-2); --cash-neutral:var(--muted);
 }
 /* dark theme — applied when the shared theme controller (theme.js) sets
    data-theme="dark" on <html>. Overrides the palette tokens (so the ~60 var()
@@ -21,8 +27,9 @@
   --shadow:0 1px 3px rgba(0,0,0,.45),0 4px 14px rgba(0,0,0,.55);
   --chart-1:#5b8cff; --chart-2:#34d399; --chart-3:#f0b44c; --chart-4:#f4707f; --chart-5:#a78bfa;
   --chart-6:#38bdf8; --chart-7:#f472b6; --chart-8:#88a4bf; --chart-9:#a3c44b; --chart-10:#fb923c;
-  --home-chart-1:#5b8cff; --home-chart-2:#759fff; --home-chart-3:#8fb1ff;
-  --home-chart-4:#a9c3ff; --home-chart-5:#c3d5ff; --home-chart-6:#dde7ff;
+  --home-chart-1:#5b8cff; --home-chart-2:#34d399; --home-chart-3:#f0b44c;
+  --home-chart-4:#f4707f; --home-chart-5:#a78bfa; --home-chart-6:#38bdf8;
+  --home-chart-7:#f472b6; --home-chart-8:#88a4bf; --home-chart-9:#a3c44b; --home-chart-10:#fb923c;
   color-scheme:dark;
 }
 :root[data-theme="dark"] tr.subtotal td{background:#1b2334}
@@ -263,22 +270,41 @@ tr.row-cancelled td.row-actions{text-decoration:none;opacity:1}
 .home-trend-wrap{width:100%;overflow:hidden;margin-top:auto}
 .home-trend-svg{width:100%;height:auto;display:block;min-height:150px}
 .home-trend-empty{min-height:174px;border-top:1px solid var(--line);display:flex;flex-direction:column;justify-content:center;align-items:flex-start;gap:8px;color:var(--muted);font-size:13px}
+.home-chart-private{min-height:150px;border:1px dashed var(--line);border-radius:12px;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:12.5px;background:color-mix(in srgb,var(--bg) 55%,var(--panel))}
 .home-cashflow-rows{display:flex;flex-direction:column;gap:0;flex:1}
 .home-cashflow-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:15px 0;border-bottom:1px solid var(--line);color:var(--muted)}
 .home-cashflow-row b{color:var(--ink);font-size:17px;font-variant-numeric:tabular-nums;text-align:right}
-.home-cashflow-row.total{border-bottom:0;margin-top:auto;padding-top:19px;color:var(--ink);font-weight:700}
+.home-cashflow-row.total{border-bottom:0;margin-top:0;padding-top:15px;color:var(--ink);font-weight:700}
 .home-cashflow-row.total b.pos{color:var(--green)}
 .home-cashflow-row.total b.neg{color:var(--red)}
+.home-cashflow-visual{display:flex;flex-direction:column;gap:7px}
+.home-cashflow-stack{height:8px;border-radius:999px;background:var(--line);display:flex;overflow:hidden;position:relative}
+.home-cashflow-stack i{display:block;height:100%;min-width:0}
+.home-cashflow-stack .spent{background:var(--cash-spent)}
+.home-cashflow-stack .invested{background:var(--cash-invested)}
+.home-cashflow-stack .left{background:var(--cash-left)}
+.home-cashflow-stack .neutral{background:var(--cash-neutral);opacity:.35}
+.home-cashflow-stack .income-marker{position:absolute;top:0;bottom:0;width:2px;background:var(--ink);transform:translateX(-1px)}
+.home-cashflow-caption{font-size:11.5px;color:var(--muted);line-height:1.35}
+.home-cashflow-caption.neg{color:var(--red)}
 .home-card-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding-top:2px}
-.home-insights-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;flex:1}
-.home-insight{border:1px solid var(--line);border-radius:16px;padding:15px;background:color-mix(in srgb,var(--accent-soft) 28%,var(--panel));display:flex;flex-direction:column;justify-content:space-between;gap:14px;min-width:0}
-.home-insight p{font-size:13px;line-height:1.45;color:var(--muted)}
-.home-insight strong{font-size:24px;line-height:1;font-weight:750;letter-spacing:-.025em;color:var(--ink);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.home-insights-grid{display:flex;flex-direction:column;gap:8px}
+.home-insight{--insight-tone:var(--insight-neutral);--insight-soft:var(--insight-neutral-soft);border:1px solid var(--line);border-left:3px solid var(--insight-tone);border-radius:16px;padding:10px 12px;background:color-mix(in srgb,var(--insight-soft) 24%,var(--panel));display:grid;grid-template-columns:22px minmax(0,1fr);align-items:start;gap:9px;min-width:0}
+.home-insight.tone-good{--insight-tone:var(--insight-good);--insight-soft:var(--insight-good-soft)}
+.home-insight.tone-watch{--insight-tone:var(--insight-watch);--insight-soft:var(--insight-watch-soft)}
+.home-insight-icon{width:20px;height:20px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:var(--insight-soft);color:var(--insight-tone);font-size:12px;font-weight:800;line-height:1}
+.home-insight p{font-size:13px;line-height:1.45;color:var(--ink);padding-top:1px}
 .home-goal-row{display:flex;flex-direction:column;gap:6px;padding:10px 0;border-bottom:1px solid var(--line)}
 .home-goal-row:last-child{border-bottom:0;padding-bottom:0}
 .home-goal-top{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:13.5px}
 .home-goal-top span{font-variant-numeric:tabular-nums;text-align:right}
 .home-goal-sub{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--muted)}
+.home-goal-summary{display:flex;justify-content:space-between;gap:10px;font-size:12px;color:var(--muted);margin-bottom:3px}
+.home-goal-funding{display:grid;grid-template-columns:minmax(90px,1fr) auto;align-items:center;gap:10px;font-size:11.5px;color:var(--muted)}
+.home-goal-progress{height:7px;border-radius:999px;background:var(--line);overflow:hidden}
+.home-goal-progress i{display:block;height:100%;background:var(--accent);border-radius:inherit}
+.home-goal-funding.is-complete .home-goal-progress i{background:var(--green)}
+.home-goal-funding.is-hidden .home-goal-progress i{background:var(--cash-neutral);opacity:.3}
 .home-widget[data-widget="spendBySection"] .bar-label{width:145px}
 .home-widget[data-widget="spendBySection"] .bar-track{height:14px}
 .home-widget[data-widget="assetAllocation"] .donut-wrap{justify-content:center}
@@ -302,7 +328,6 @@ tr.row-cancelled td.row-actions{text-decoration:none;opacity:1}
   .home-dashboard-grid{grid-template-columns:1fr;gap:16px}
   .home-widget,.home-widget[data-widget="netWorthTrend"],.home-widget[data-widget="monthlyCashflow"],.home-widget[data-widget="spendBySection"],.home-widget[data-widget="insights"]{grid-column:1}
   .home-widget{padding:20px}
-  .home-insights-grid{grid-template-columns:1fr}
   .home-goal-sub{flex-direction:column;gap:2px}
   .home-widget[data-widget="spendBySection"] .bar-row{align-items:flex-start;flex-wrap:wrap}
   .home-widget[data-widget="spendBySection"] .bar-label{width:calc(100% - 105px)}

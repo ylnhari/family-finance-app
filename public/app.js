@@ -96,6 +96,7 @@ function migrate() {
   DB.goals.forEach(g => {
     if (g.currentMarketValue === undefined) g.currentMarketValue = null;
     if (g.lastPriceFetch === undefined) g.lastPriceFetch = null;
+    if (g.savedSoFar === undefined) g.savedSoFar = null;
   });
 
   /* ---- income schema v2: flatten gross/ctc/inHand into components array ---- */
@@ -456,7 +457,8 @@ const PALETTE = [
 ];
 const HOME_PALETTE = [
   "var(--home-chart-1)","var(--home-chart-2)","var(--home-chart-3)",
-  "var(--home-chart-4)","var(--home-chart-5)","var(--home-chart-6)"
+  "var(--home-chart-4)","var(--home-chart-5)","var(--home-chart-6)",
+  "var(--home-chart-7)","var(--home-chart-8)","var(--home-chart-9)","var(--home-chart-10)"
 ];
 function barChart(items, opts) {
   const max = Math.max(...items.map(i => i.value), 1);
@@ -467,20 +469,26 @@ function barChart(items, opts) {
       <div class="bar-val">${esc((opts && opts.fmt ? opts.fmt : fmtMoney)(i.value))}</div>
     </div>`).join("") || '<div class="empty">No data</div>';
 }
-function donutChart(items, size) {
+function donutChart(items, size, opts) {
+  opts = opts || {};
   const total = items.reduce((s, i) => s + i.value, 0);
   if (!total) return '<div class="empty">No data</div>';
   size = size || 170;
   const r = size / 2 - 12, c = size / 2, circ = 2 * Math.PI * r;
   let off = 0;
-  const segs = items.map((i, ix) => {
+  const segs = opts.hideValues
+    ? `<circle r="${r}" cx="${c}" cy="${c}" fill="none" stroke="var(--line)" stroke-width="20"/>`
+    : items.map((i, ix) => {
     const frac = i.value / total, dash = frac * circ;
     const s = `<circle r="${r}" cx="${c}" cy="${c}" fill="none" stroke="${i.color || PALETTE[ix % PALETTE.length]}"
       stroke-width="20" stroke-dasharray="${dash} ${circ - dash}" stroke-dashoffset="${-off}" transform="rotate(-90 ${c} ${c})"/>`;
     off += dash;
     return s;
   }).join("");
-  const legend = items.map((i, ix) => `<span><i class="dot" style="background:${i.color || PALETTE[ix % PALETTE.length]}"></i>${esc(i.label)} <b>${esc(fmtPct(i.value / total))}</b></span>`).join("");
+  const legend = items.map((i, ix) => {
+    const value = opts.showAmounts ? `${fmtMoney(i.value)} · ` : "";
+    return `<span><i class="dot" style="background:${i.color || PALETTE[ix % PALETTE.length]}"></i>${esc(i.label)} <b>${esc(value + fmtPct(i.value / total))}</b></span>`;
+  }).join("");
   return `<div class="donut-wrap"><svg width="${size}" height="${size}">${segs}
     <text x="${c}" y="${c - 3}" text-anchor="middle" font-size="15" font-weight="700" fill="var(--ink)">${esc(fmtMoney(total, true))}</text>
     <text x="${c}" y="${c + 14}" text-anchor="middle" font-size="10.5" fill="var(--muted)">total</text></svg>
@@ -680,15 +688,16 @@ function renderNetWorthTrendSVG(trend) {
   const xLabels = coords.filter((_, i) => i === 0 || i === coords.length - 1 || i % step === 0)
     .map(([x, , s]) => `<text x="${x.toFixed(1)}" y="${H - 10}" text-anchor="middle" font-size="11" fill="var(--muted)">${esc(s.month)}</text>`)
     .join("");
-  const dots = coords.map(([x, y, s]) =>
-    `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.2" fill="var(--panel)" stroke="var(--accent)" stroke-width="2.5">` +
-    `<title>${esc(s.month)}: ${esc(fmtMoney(s.netWorth))}</title></circle>`).join("");
+  const [latestX, latestY, latest] = coords[coords.length - 1];
+  const latestMarker = `<circle cx="${latestX.toFixed(1)}" cy="${latestY.toFixed(1)}" r="4.2" fill="var(--panel)" stroke="var(--accent)" stroke-width="2.5">` +
+    `<title>${esc(latest.month)}: ${esc(fmtMoney(latest.netWorth))}</title></circle>` +
+    `<text x="${(latestX - 8).toFixed(1)}" y="${Math.max(11, latestY - 10).toFixed(1)}" text-anchor="end" font-size="11" font-weight="700" fill="var(--accent)">${esc(fmtMoney(latest.netWorth, true))}</text>`;
 
   return `<div class="home-trend-wrap"><svg class="home-trend-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Net worth trend chart">
     ${grid}
     <path d="${areaPath}" fill="var(--accent-soft)" fill-opacity="0.55"/>
     <path d="${linePath}" fill="none" stroke="var(--accent)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-    ${dots}
+    ${latestMarker}
     ${xLabels}
   </svg></div>`;
 }
@@ -711,9 +720,11 @@ function renderHomeWidget(id, totals) {
     } else {
       const pos = trend.delta >= 0;
       const pctText = trend.pct !== null ? ` (${pos ? "+" : "-"}${fmtPct(Math.abs(trend.pct))})` : "";
-      const deltaText = hideValues ? fmtMoney(0) : `${pos ? "+" : "-"}${fmtMoney(Math.abs(trend.delta))}${pctText}`;
-      changeChip = `<span class="chip ${pos ? "green" : "red"}">${esc(deltaText)} MoM</span>`;
-      chart = renderNetWorthTrendSVG(trend);
+      const deltaText = hideValues ? "•••• MoM" : `${pos ? "+" : "-"}${fmtMoney(Math.abs(trend.delta))}${pctText} MoM`;
+      changeChip = `<span class="chip ${hideValues ? "gray" : (pos ? "green" : "red")}">${esc(deltaText)}</span>`;
+      chart = hideValues
+        ? `<div class="home-chart-private">Net worth trend hidden</div>`
+        : renderNetWorthTrendSVG(trend);
     }
     return `<section class="home-widget home-hero" data-widget="netWorthTrend">
       <div class="home-widget-head"><h2>Net worth</h2>${changeChip}</div>
@@ -724,19 +735,39 @@ function renderHomeWidget(id, totals) {
   }
 
   if (id === "monthlyCashflow") {
+    const flow = cashflowShares({ inHand: totals.inHand, spent: totals.spent, invested: totals.invInHand });
     const rows = [
       ["In-hand", totals.inHand],
       ["Spent", totals.spent],
       ["Invested", totals.invInHand],
       ["Left", totals.surplus],
     ];
+    const hasIncomeBaseline = flow.inHand > 0;
+    const flowBar = hideValues
+      ? `<div class="home-cashflow-visual is-hidden" aria-label="Cash-flow shares hidden">
+          <div class="home-cashflow-stack"><i class="neutral" style="width:100%"></i></div>
+          <div class="home-cashflow-caption">Cash-flow shares hidden</div></div>`
+      : `<div class="home-cashflow-visual${flow.overspent > 0 ? " is-over" : ""}">
+          <div class="home-cashflow-stack" aria-label="${hasIncomeBaseline ? "Spent, invested and left as shares of in-hand income" : "Outflow composition; no in-hand income baseline recorded"}">
+            <i class="spent" style="width:${(flow.spentWidth * 100).toFixed(2)}%" title="Spent: ${esc(hasIncomeBaseline ? fmtPct(flow.spentShare) : fmtMoney(flow.spent))}"></i>
+            <i class="invested" style="width:${(flow.investedWidth * 100).toFixed(2)}%" title="Invested: ${esc(hasIncomeBaseline ? fmtPct(flow.investedShare) : fmtMoney(flow.invested))}"></i>
+            ${flow.leftWidth > 0 ? `<i class="left" style="width:${(flow.leftWidth * 100).toFixed(2)}%" title="Left: ${esc(fmtPct(flow.leftShare))}"></i>` : ""}
+            ${flow.overspent > 0 && hasIncomeBaseline ? `<span class="income-marker" style="left:${(flow.incomeMarker * 100).toFixed(2)}%" title="In-hand limit"></span>` : ""}
+          </div>
+          <div class="home-cashflow-caption ${flow.overspent > 0 ? "neg" : ""}">${!hasIncomeBaseline
+            ? (flow.outflow > 0 ? `No in-hand income recorded; outflow is ${esc(fmtMoney(flow.outflow))}.` : "Add income to see cash-flow shares.")
+            : (flow.overspent > 0
+            ? `Overspent by ${esc(fmtMoney(flow.overspent))} (${esc(fmtPct(flow.overspentShare))} of in-hand)`
+            : `Spent ${esc(fmtPct(flow.spentShare))} · Invested ${esc(fmtPct(flow.investedShare))} · Left ${esc(fmtPct(flow.leftShare))}`)}</div>
+        </div>`;
     return `<section class="home-widget home-month" data-widget="monthlyCashflow">
       <div class="home-widget-head"><h2>This month</h2><span class="small muted">Recurring plan</span></div>
       <div class="home-cashflow-rows">
         ${rows.map(([label, value]) => `<div class="home-cashflow-row ${label === "Left" ? "total" : ""}">
-          <span>${label}</span><b class="${label === "Left" ? (value >= 0 ? "pos" : "neg") : ""}">${esc(fmtMoney(value))}</b>
+          <span>${label}</span><b class="${label === "Left" && !hideValues ? (value >= 0 ? "pos" : "neg") : ""}">${esc(fmtMoney(value))}</b>
         </div>`).join("")}
       </div>
+      ${flowBar}
       <div class="home-card-foot">
         <button class="home-link-btn" onclick="navigate('income')">Income →</button>
         <button class="home-link-btn" onclick="navigate('expenses')">Expenses →</button>
@@ -748,7 +779,7 @@ function renderHomeWidget(id, totals) {
     const allocItems = computeAssetAllocation(DB)
       .map((item, ix) => ({ ...item, color: HOME_PALETTE[ix % HOME_PALETTE.length] }));
     const body = allocItems.length
-      ? donutChart(allocItems)
+      ? donutChart(allocItems, undefined, { showAmounts: true, hideValues })
       : `<div class="home-empty-card"><div>No portfolio holdings or gold recorded yet.</div>
           <button class="btn small secondary" onclick="navigate('portfolio')">+ Add Holding</button></div>`;
     return `<section class="home-widget" data-widget="assetAllocation">
@@ -766,7 +797,7 @@ function renderHomeWidget(id, totals) {
       ? `<div class="small muted">External help of ${esc(fmtMoney(totals.outsideHelp))}/mo tracked separately in Expenses.</div>`
       : "";
     const body = groupItems.length
-      ? barChart(groupItems) + helpNote
+      ? (hideValues ? `<div class="home-chart-private">Spending chart hidden</div>` : barChart(groupItems)) + helpNote
       : `<div class="home-empty-card"><div>No monthly expenses recorded yet.</div>
           <button class="btn small secondary" onclick="navigate('expenses')">+ Add Expense</button></div>`;
     return `<section class="home-widget" data-widget="spendBySection">
@@ -785,9 +816,9 @@ function renderHomeWidget(id, totals) {
     });
     const body = cards.length
       ? `<div class="home-insights-grid">${cards.map(ins => `
-          <article class="home-insight" data-insight="${esc(ins.id)}">
-            <p>${esc(ins.headline || ins.explanation)}</p>
-            <strong>${esc(ins.number)}</strong>
+          <article class="home-insight tone-${esc(ins.tone)}" data-insight="${esc(ins.id)}">
+            <span class="home-insight-icon" aria-hidden="true">${esc(ins.icon)}</span>
+            <p>${esc(ins.sentence)}</p>
           </article>`).join("")}</div>`
       : `<div class="home-empty-card"><div>Add income or expenses to unlock local insights.</div>
           <button class="btn small secondary" onclick="navigate('income')">+ Add Income</button></div>`;
@@ -798,33 +829,37 @@ function renderHomeWidget(id, totals) {
   }
 
   if (id === "goalsProgress") {
-    const { goals, doneCount, openGoals, completionRate, openTarget } = computeGoalsProgress(DB);
+    const { goals, doneCount, openGoals, goalProgress, openTarget } = computeGoalsProgress(DB);
     let body;
     if (!goals.length) {
       body = `<div class="home-empty-card"><div>No goals planned yet.</div>
         <button class="btn small secondary" onclick="navigate('goals')">+ Add Goal</button></div>`;
     } else {
-      const rows = openGoals.slice(0, 5).map(g => {
-        const val = num(g.currentMarketValue || g.value);
+      const rows = goalProgress.slice(0, 5).map(({ goal: g, target, saved, hasSavings, funded }) => {
+        const fundingLabel = hideValues
+          ? "Funding hidden"
+          : (g.fulfilled ? "100% funded" : (hasSavings ? `${fmtPct(funded)} funded · ${fmtMoney(saved)} saved` : "No savings recorded"));
+        const progressWidth = hideValues ? 100 : Math.max(0, Math.min(100, (funded || 0) * 100));
         return `<div class="home-goal-row">
-          <div class="home-goal-top"><b>${esc(g.name)}</b><span>${esc(fmtMoney(val))}</span></div>
+          <div class="home-goal-top"><b>${esc(g.name)}</b><span>${esc(fmtMoney(target))}</span></div>
           <div class="home-goal-sub"><span>${esc(g.type || "Goal")}${num(g.loanAmount) ? " · loan-backed" : " · cash"}</span>
-            <span>${g.estimatedDate ? "Target " + fmtDate(g.estimatedDate) : "No target date"}</span></div>
+            <span>${esc(g.estimatedDate ? "Target " + fmtDate(g.estimatedDate) : "No target date")}</span></div>
+          <div class="home-goal-funding ${hideValues ? "is-hidden" : (g.fulfilled ? "is-complete" : "")}">
+            <div class="home-goal-progress" aria-label="${esc(fundingLabel)}"><i style="width:${progressWidth.toFixed(1)}%"></i></div>
+            <span>${esc(fundingLabel)}</span>
+          </div>
         </div>`;
       }).join("");
-      const more = openGoals.length > 5
-        ? `<div class="small muted">+ ${openGoals.length - 5} more open goal(s) in Goals</div>` : "";
-      body = `<div>
-          <div class="home-goal-sub" style="margin-bottom:6px"><span><b>${doneCount}</b> of <b>${goals.length}</b> fulfilled</span>
-            <span>${openGoals.length ? esc(fmtMoney(openTarget)) + " ahead" : "All funded"}</span></div>
-          <div class="progress" style="margin-top:0;margin-bottom:8px"><i style="width:${(completionRate * 100).toFixed(1)}%"></i></div>
-        </div>
-        ${rows || '<div class="small pos">Every recorded goal is marked fulfilled.</div>'}
+      const more = goalProgress.length > 5
+        ? `<div class="small muted">+ ${goalProgress.length - 5} more goal(s) in Goals</div>` : "";
+      body = `<div class="home-goal-summary"><span>${hideValues ? "Goal totals hidden" : `<b>${doneCount}</b> of <b>${goals.length}</b> fulfilled`}</span>
+          <span>${hideValues ? "•••• ahead" : (openGoals.length ? esc(fmtMoney(openTarget)) + " ahead" : "All fulfilled")}</span></div>
+        ${rows}
         ${more}`;
     }
     return `<section class="home-widget" data-widget="goalsProgress">
       <div class="home-widget-head"><h2>Goals progress</h2>
-        <div class="home-widget-meta"><span class="chip ${openGoals.length ? "amber" : "green"}">${openGoals.length ? openGoals.length + " open" : "All funded"}</span>
+        <div class="home-widget-meta"><span class="chip ${hideValues ? "gray" : (openGoals.length ? "amber" : "green")}">${hideValues ? "Goals" : (openGoals.length ? openGoals.length + " open" : "All fulfilled")}</span>
           <button class="home-link-btn" onclick="navigate('goals')">Goals →</button></div></div>
       ${body}
     </section>`;
@@ -2445,12 +2480,17 @@ PAGES.goals = () => {
   const totOpen = open.reduce((s, [g]) => s + num(g.value), 0);
   const row = ([g, i]) => {
     const emi = num(g.emi) || (num(g.loanAmount) && num(g.tenureMonths) ? calcEMI(num(g.loanAmount), num(g.interest), num(g.tenureMonths)) : 0);
+    const funding = goalFunding(g);
+    const fundingText = g.fulfilled
+      ? "100% funded"
+      : (funding.hasSavings ? `${fmtPct(funding.funded)} funded` : "No savings recorded");
     return `<tr>
       <td><b>${esc(g.name)}</b><div class="small muted">${esc(g.type || "")}</div></td>
       <td class="num">
         ${g.currentMarketValue ? `<b>${fmtMoney(num(g.currentMarketValue))}</b><div class="small muted">market · goal: ${fmtMoney(num(g.value))}</div>` : fmtMoney(num(g.value))}
       </td>
       <td class="num">${num(g.downPayment) ? fmtMoney(num(g.downPayment)) : "—"}</td>
+      <td class="num">${funding.hasSavings ? esc(fmtMoney(funding.saved)) : "—"}<div class="small muted">${esc(fundingText)}</div></td>
       <td class="num">${num(g.loanAmount) ? fmtMoney(num(g.loanAmount)) + `<div class="small muted">${fmtPct(num(g.interest))} · ${num(g.tenureMonths)}mo</div>` : "—"}</td>
       <td class="num">${emi ? fmtMoney(emi) : "—"}</td>
       <td>${fmtDate(g.estimatedDate)}
@@ -2466,7 +2506,7 @@ PAGES.goals = () => {
   const tbl = (items, key) => {
     const paged = pagedRows(key, items, row);
     return `<div class="table-wrap"><table>
-    <thead><tr><th>Goal</th><th class="num">Value</th><th class="num">Down Payment</th><th class="num">Loan</th><th class="num">EMI</th><th>Target</th><th>Status</th><th></th></tr></thead>
+    <thead><tr><th>Goal</th><th class="num">Value</th><th class="num">Down Payment</th><th class="num">Saved / Funded</th><th class="num">Loan</th><th class="num">EMI</th><th>Target</th><th>Status</th><th></th></tr></thead>
     <tbody>${paged.html}</tbody></table></div>${paged.footer}`;
   };
   return pageHead("Goals & Future Purchases", `Planned spending ahead: <b>${fmtMoney(totOpen)}</b>`,
@@ -2484,7 +2524,8 @@ function goalFields(g) {
       { name: "estimatedDate", label: "Estimated date", type: "date", value: (g.estimatedDate || "").slice(0, 10) }]},
     { type: "row", fields: [
       { name: "value", label: "Total value", type: "number", step: "any", value: g.value ?? "", required: true },
-      { name: "downPayment", label: "Down payment", type: "number", step: "any", value: g.downPayment ?? 0 }]},
+      { name: "savedSoFar", label: "Saved so far (optional)", type: "number", step: "any", min: "0", value: g.savedSoFar ?? "", placeholder: "Optional" }]},
+    { name: "downPayment", label: "Planned down payment", type: "number", step: "any", value: g.downPayment ?? 0 },
     { type: "row", fields: [
       { name: "loanAmount", label: "Loan amount (0 = no loan)", type: "number", step: "any", value: g.loanAmount ?? 0 },
       { name: "interest", label: "Loan rate % p.a.", type: "number", step: "any", value: g.interest != null ? (num(g.interest) * 100).toFixed(2) : 0 }]},
@@ -2494,6 +2535,7 @@ function goalFields(g) {
 function addGoal() {
   formModal("Add goal", goalFields(), v => {
     DB.goals.push({ id: uid(), name: v.name, type: v.type, value: num(v.value), downPayment: num(v.downPayment),
+      savedSoFar: v.savedSoFar === "" ? null : Math.max(0, num(v.savedSoFar)),
       loanAmount: num(v.loanAmount), interest: num(v.interest) / 100, tenureMonths: num(v.tenureMonths),
       emi: 0, fulfilled: false, estimatedDate: v.estimatedDate });
     closeModal(); save(); render();
@@ -2502,6 +2544,7 @@ function addGoal() {
 function editGoal(i) {
   formModal("Edit goal", goalFields(DB.goals[i]), v => {
     Object.assign(DB.goals[i], { name: v.name, type: v.type, value: num(v.value), downPayment: num(v.downPayment),
+      savedSoFar: v.savedSoFar === "" ? null : Math.max(0, num(v.savedSoFar)),
       loanAmount: num(v.loanAmount), interest: num(v.interest) / 100, tenureMonths: num(v.tenureMonths), estimatedDate: v.estimatedDate });
     closeModal(); save(); render();
   });

@@ -3,7 +3,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const {
-  num, calcEMI, outstandingFromEMI, amortSchedule, loanState,
+  num, cashflowShares, goalFunding, calcEMI, outstandingFromEMI, amortSchedule, loanState,
   validAmount, incomeTotalsForYear, computeGoldGain, computeGoldInvested, maturityInfo,
   isExternalHelpGroup, isExternalHelpEntry, externalHelpTotal, expenseTotal, expenseGroupTotals,
   withExternalHelpSummary,
@@ -18,6 +18,51 @@ test("num coerces strings, commas, blanks", () => {
   assert.equal(num("  2500 "), 2500);
   assert.equal(num("abc"), 0);
   assert.equal(num(null), 0);
+});
+
+test("cashflowShares shows left money and preserves honest overspending proportions", () => {
+  const normal = cashflowShares({ inHand: 100000, spent: 65000, invested: 20000 });
+  assert.equal(normal.left, 15000);
+  assert.equal(normal.overspent, 0);
+  assert.equal(normal.spentShare, 0.65);
+  assert.equal(normal.investedShare, 0.2);
+  assert.equal(normal.leftShare, 0.15);
+  assert.equal(normal.spentWidth + normal.investedWidth + normal.leftWidth, 1);
+
+  const over = cashflowShares({ inHand: 100000, spent: 90000, invested: 30000 });
+  assert.equal(over.left, -20000);
+  assert.equal(over.overspent, 20000);
+  assert.equal(over.overspentShare, 0.2);
+  assert.equal(over.spentShare, 0.9);
+  assert.equal(over.investedShare, 0.3);
+  assert.equal(over.leftWidth, 0);
+  approx(over.incomeMarker, 5 / 6, 1e-9);
+  assert.equal(over.spentWidth + over.investedWidth, 1);
+
+  const withoutIncome = cashflowShares({ inHand: 0, spent: 90, invested: 10 });
+  assert.equal(withoutIncome.left, -100);
+  assert.equal(withoutIncome.overspent, 100);
+  assert.equal(withoutIncome.spentShare, null);
+  assert.equal(withoutIncome.investedShare, null);
+  assert.equal(withoutIncome.incomeMarker, 0);
+});
+
+test("goalFunding uses saved-so-far, ignores planned down payment, and caps at 100%", () => {
+  assert.deepEqual(goalFunding({ value: 1000, savedSoFar: 250, downPayment: 900, fulfilled: false }),
+    { target: 1000, saved: 250, hasSavings: true, funded: 0.25 });
+  assert.equal(goalFunding({ value: 1000, currentMarketValue: 1200, savedSoFar: 2000 }).target, 1200);
+  assert.equal(goalFunding({ value: 1000, savedSoFar: 2000 }).funded, 1);
+  assert.equal(goalFunding({ value: 1000, savedSoFar: 0 }).funded, 0,
+    "an entered zero is distinct from an empty field");
+
+  const none = goalFunding({ value: 1000, downPayment: 500, fulfilled: false });
+  assert.equal(none.hasSavings, false);
+  assert.equal(none.saved, null);
+  assert.equal(none.funded, null);
+
+  const fulfilled = goalFunding({ value: 1000, savedSoFar: null, fulfilled: true });
+  assert.equal(fulfilled.hasSavings, false);
+  assert.equal(fulfilled.funded, 1);
 });
 
 test("calcEMI matches standard formula", () => {

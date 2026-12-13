@@ -6,7 +6,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { loanState, incomeTotalsForYear, computeGoldGain, maturityInfo,
-        num, expenseTotal, externalHelpTotal, expenseGroupTotals,
+        num, goalFunding, expenseTotal, externalHelpTotal, expenseGroupTotals,
         ledgerNet, ledgerCashback, ledgerTotals,
         findLikelyDuplicateRows } = require("../public/finance-math.js");
 const { computeHomeInsights, computeHomeTotals, computeNetWorthTrend,
@@ -106,6 +106,12 @@ test("sample: goals include loan-funded, cash, fulfilled, and a market-priced on
   const priced = DB.goals.find(g => g.currentMarketValue != null);
   assert.ok(priced, "a goal with fetched market value");
   assert.ok(priced.lastPriceFetch, "...and its last-fetch date, so the UI shows 'price as of'");
+  const saved = DB.goals.find(g => g.savedSoFar > 0);
+  assert.ok(saved, "a goal with user-entered saved-so-far money");
+  assert.notEqual(saved.savedSoFar, saved.downPayment, "saved money is distinct from the down-payment plan");
+  assert.ok(DB.goals.some(g => g.savedSoFar === null && !g.fulfilled), "an open goal with no savings recorded");
+  assert.equal(goalFunding(saved).funded, saved.savedSoFar / (saved.currentMarketValue || saved.value));
+  assert.equal(goalFunding(DB.goals.find(g => g.fulfilled)).funded, 1, "fulfilled goals are 100% funded");
 });
 
 test("sample: cards cover bank + no-bank + a closed card", () => {
