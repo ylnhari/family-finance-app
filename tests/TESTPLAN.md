@@ -253,9 +253,25 @@ is installed in this project, so no rendered browser smoke check was performed.
 - `fireHistory` keeps one row a month in the data file; the date movement is against the previous month.
 - Rising expenses push the date out. The demo history stays comparable with the demo projection.
 
-## FIRE planner sliders (`fire.test.js`, `sample.test.js`)
-- Untouched sliders give the same date as before.
-- The "needed each month" amount reaches the chosen age, and slightly less does not.
-- More saving or a bigger step-up never delays; levers move the date in the expected direction.
-- Turning a person off removes their income, holdings and investing, not household spending.
-- By hand, at 1280px and 375px, in both themes: move sliders, hide values, reload.
+## FIRE page sections (`fire.test.js`, `sample.test.js`)
+
+- The parts of the total need add up, and yearly spend times the multiple is the living corpus.
+- With no chosen age the earliest possible age is shown.
+- Education has its own year and monthly saving; a zero cost asks for no saving.
+- Typed spending categories become the retirement budget; clearing them restores it.
+- Spending groups and each person's holdings come from the records; a blank file has none.
+- Sliders, the monthly amount for a chosen age, money-lasts ages and levers behave monotonically.
+- Manual check: desktop and 375px, both themes, hide values, demo data.
+
+## Home screen cards (`insights.test.js`, `test_server.py`, `test_fold_import.py`)
+
+- Salary split shares add to the whole; complete goals are not listed as open; a never-rearranged
+  saved layout takes the new card order and keeps hidden cards hidden.
+- Snapshot status and import work without a Fold sign-in; a repeat import changes nothing; a family
+  member's holding keeps its own owner.
+- Manual, at desktop and 375px, both themes: every row of cards is full, no chart sits in a corner of
+  its card, no page scrolls sideways, and hidden values leave no amounts.
+
+## Rendering safety (`render.test.js`, `test_server.py`)
+
+Inline-handler and link escaping, chart geometry while values are hidden, and the lock around investment writes.

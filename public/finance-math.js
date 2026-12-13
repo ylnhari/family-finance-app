@@ -34,6 +34,12 @@ function cashflowShares(values) {
 /* Goal funding is based only on explicitly saved money. A planned down payment
    is deliberately ignored. Fulfilled goals display as 100%, while an open goal
    with no saved-so-far value returns null rather than an invented zero rate. */
+/* Bank, wallet and cash balances change daily: they are shown with their date and left out of every total. */
+function isCashBalance(row) {
+  return /^\s*(liquidity|cash)\s*$/i.test(String((row && row.subCategory) || ""));
+}
+function countedHoldings(rows) { return (rows || []).filter(row => !isCashBalance(row)); }
+
 function goalFunding(goal) {
   const g = goal || {};
   const hasMarketTarget = g.currentMarketValue !== null && g.currentMarketValue !== undefined && String(g.currentMarketValue).trim() !== "";
@@ -63,8 +69,9 @@ function isExternalHelpGroup(group) {
 function isExternalHelpEntry(entry, groupMeta) {
   if (!entry) return false;
   const group = String(entry.group || "").trim();
-  return Boolean(groupMeta && groupMeta[group] && groupMeta[group].kind === "externalHelp")
-    || isExternalHelpGroup(group);
+  /* What you chose for the section wins; the name only decides when nothing was chosen. */
+  const kind = groupMeta && groupMeta[group] && groupMeta[group].kind;
+  return kind ? kind === "externalHelp" : isExternalHelpGroup(group);
 }
 function externalHelpTotal(entries, groupMeta) {
   return (entries || []).reduce((sum, entry) =>
@@ -166,9 +173,12 @@ function amortSchedule(P, annualRate, n, emiOverride, extraMonthly, prepayments)
 /* months elapsed since a date string (YYYY-MM-DD) */
 function monthsSince(dateStr) {
   if (!dateStr) return 0;
-  const d = new Date(dateStr), now = new Date();
-  if (isNaN(d)) return 0;
-  return Math.max(0, (now.getFullYear() - d.getFullYear()) * 12 + now.getMonth() - d.getMonth());
+  /* A date-only string is a calendar date; new Date() would read it as UTC midnight and, west of
+     UTC, move the 1st into the month before. */
+  const parts = /^(\d{4})-(\d{2})/.exec(String(dateStr)), d = new Date(dateStr), now = new Date();
+  if (!parts && isNaN(d)) return 0;
+  const year = parts ? Number(parts[1]) : d.getFullYear(), month = parts ? Number(parts[2]) - 1 : d.getMonth();
+  return Math.max(0, (now.getFullYear() - year) * 12 + now.getMonth() - month);
 }
 
 /* derived live state of a loan object — accounts for lump-sum prepayments.
@@ -190,10 +200,11 @@ function loanState(L) {
   for (let m = 1; bal > 0.5 && m <= 1200; m++) {
     const interest = bal * r;
     let princ = emi - interest;
-    if (princ <= 0) { rows.push({ m, emi, interest, principal: 0, balance: bal, prepay: 0 }); continue; }
+    if (princ <= 0) { rows.push({ m, due: emi, emi, interest, principal: 0, balance: bal, prepay: 0 }); continue; }
     if (princ > bal) princ = bal;
     bal -= princ;
     totInt += interest;
+    const due = emi;   // what this month's instalment was, before any re-working below
     let prepay = 0;
     while (ppIdx < prepayments.length && num(prepayments[ppIdx].month) === m) {
       const pp = prepayments[ppIdx];
@@ -207,7 +218,7 @@ function loanState(L) {
       }
       ppIdx++;
     }
-    rows.push({ m, emi: princ + interest, interest, principal: princ, balance: bal, prepay });
+    rows.push({ m, due, emi: princ + interest, interest, principal: princ, balance: bal, prepay });
     if (bal <= 0.5) break;
   }
   const sched = { rows, totalInterest: totInt, months: rows.length };
@@ -215,7 +226,9 @@ function loanState(L) {
   const cur = paidMonths > 0 ? rows[paidMonths - 1].balance : principal;
   const paidInterest = rows.slice(0, paidMonths).reduce((s, x) => s + x.interest, 0);
   const paidPrincipal = principal - cur;
-  return { emi: baseEMI, sched, paidMonths, remMonths: Math.max(0, rows.length - paidMonths),
+  /* The instalment now being paid: a past "lower my EMI" prepayment changes it. */
+  const current = rows.length ? rows[Math.min(paidMonths, rows.length - 1)].due : baseEMI;
+  return { emi: current, baseEMI, sched, paidMonths, remMonths: Math.max(0, rows.length - paidMonths),
            balance: cur, paidInterest, paidPrincipal,
            totalPayable: principal + totInt, totalInterest: totInt };
 }
@@ -385,7 +398,7 @@ function findLikelyDuplicateRows(portfolio, tolerance) {
 /* Node test access only — ignored in the browser */
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    num, cashflowShares, goalFunding, calcEMI, outstandingFromEMI, amortSchedule, monthsSince, loanState,
+    num, cashflowShares, isCashBalance, countedHoldings, goalFunding, calcEMI, outstandingFromEMI, amortSchedule, monthsSince, loanState,
     validAmount, incomeTotalsForYear, computeGoldGain, computeGoldInvested, maturityInfo,
     isExternalHelpGroup, isExternalHelpEntry, externalHelpTotal, expenseTotal,
     expenseGroupTotals,

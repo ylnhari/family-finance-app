@@ -222,6 +222,8 @@ def handle_post(path: str, body: bytes):
                     raise
                 return ("json", 500, {"error": info["message"], "kind": info["kind"], "code": info["code"]})
         data = json.loads(body or b"{}")
+        if not isinstance(data, dict):
+            return ("json", 400, {"error": "Expected a JSON object"})
         if route == "/accounts":
             return _create_account(data)
         if route.startswith("/accounts/") and route.endswith("/owner"):

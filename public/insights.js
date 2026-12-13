@@ -7,7 +7,7 @@ const _fm = (typeof module !== "undefined" && module.exports && typeof require =
   ? require("./finance-math.js")
   // In the browser, finance-math.js declares these with `const`, which other
   // scripts can see by name but which are not properties of globalThis.
-  : { num, cashflowShares, goalFunding, incomeTotalsForYear, expenseTotal,
+  : { num, cashflowShares, goalFunding, countedHoldings, incomeTotalsForYear, expenseTotal,
       externalHelpTotal, expenseGroupTotals, loanState, computeGoldGain,
       isExternalHelpEntry };
 
@@ -15,16 +15,34 @@ const MAX_SNAPSHOTS = 120;
 const EMI_WARNING_THRESHOLD = 0.40;
 
 const HOME_WIDGET_META = [
-  { id: "netWorthTrend", label: "Net Worth", description: "Current net worth, monthly change, and snapshot trend" },
-  { id: "monthlyCashflow", label: "This Month", description: "In-hand, spent, invested, and left" },
-  { id: "spendBySection", label: "Spending by Group", description: "Largest monthly expense groups and the remaining total" },
+  { id: "netWorthTrend", label: "Key numbers", description: "Net worth, in-hand, outflow, surplus and savings rate" },
+  { id: "monthlyCashflow", label: "Where your salary goes", description: "Expenses, loan EMIs, investments and what stays in hand" },
+  { id: "spendBySection", label: "Outflow by group", description: "Expense groups and loan EMIs per month" },
+  { id: "spendDonut", label: "Spend by section", description: "Share of each expense group" },
+  { id: "investmentMix", label: "Monthly investment mix", description: "Monthly investments by instrument" },
+  { id: "income", label: "Income", description: "In-hand by person and yearly pay over time" },
+  { id: "family", label: "Family", description: "Who holds what" },
+  { id: "live", label: "Live investments", description: "Synced broker holdings and how fresh they are" },
+  { id: "assetAllocation", label: "Allocation", description: "Invested assets and property by class, against liabilities" },
+  { id: "liquidity", label: "Cash and bank", description: "Balances that change often, kept apart from allocation" },
+  { id: "performance", label: "Investment performance", description: "Invested, current value and gain" },
+  { id: "loans", label: "Active loans", description: "Balance, EMI and principal repaid" },
+  { id: "goalsProgress", label: "Goals", description: "Open goals; completed ones stay folded away" },
   { id: "insights", label: "Insights", description: "Up to four plain-language checks from local numbers" },
-  { id: "goalsProgress", label: "Goals Progress", description: "Open goals and completion status" },
-  { id: "assetAllocation", label: "Asset Allocation", description: "Portfolio holdings and physical gold by class" },
   { id: "fire", label: "FIRE", description: "Years to financial independence and target corpus" },
+  { id: "cards", label: "Cards", description: "Active cards by bank and yearly fees" },
+  { id: "lending", label: "Lending", description: "Who owes whom" },
+  { id: "documents", label: "Documents", description: "Stored files and links" },
 ];
 
 const DEFAULT_HOME_WIDGETS = HOME_WIDGET_META.map(w => ({ id: w.id, visible: true }));
+
+/* Orders earlier versions saved by default. A layout still in one of these was never
+   rearranged, so it takes the new default order. */
+const EARLIER_HOME_LAYOUTS = [
+  "netWorthTrend,monthlyCashflow,spendBySection,insights,goalsProgress,assetAllocation,fire",
+  "netWorthTrend,monthlyCashflow,spendBySection,spendDonut,investmentMix,assetAllocation,liquidity,performance,loans,goalsProgress,insights,fire",
+];
 
 function _round2(v) {
   return Math.round((Number(v) || 0) * 100) / 100;
@@ -44,6 +62,10 @@ function normalizeHomeWidgets(saved) {
         : true;
       out.push({ id, visible });
     }
+  }
+  if (EARLIER_HOME_LAYOUTS.includes(out.map(w => w.id).join())) {
+    const shown = Object.fromEntries(out.map(w => [w.id, w.visible]));
+    return HOME_WIDGET_META.map(w => ({ id: w.id, visible: shown[w.id] !== false }));
   }
   for (const w of HOME_WIDGET_META) {
     if (!seen.has(w.id)) out.push({ id: w.id, visible: true });
@@ -98,7 +120,7 @@ function computeHomeTotals(db) {
     .reduce((s, i) => s + _fm.num(i.amount), 0);
   const totalMonthlyInvestments = monthlyInvestments.reduce((s, i) => s + _fm.num(i && i.amount), 0);
 
-  const portfolio = doc.portfolio || [];
+  const portfolio = _fm.countedHoldings(doc.portfolio);
   let portfolioCurrent = 0;
   let portfolioInvested = 0;
   for (const p of portfolio) {
@@ -158,7 +180,7 @@ function topSpendingGroups(byGroup, limit = 6) {
 
 function computeAssetAllocation(db) {
   const byClass = new Map();
-  for (const holding of ((db && db.portfolio) || [])) {
+  for (const holding of _fm.countedHoldings(db && db.portfolio)) {
     const label = String((holding && holding.subCategory) || "Other");
     byClass.set(label, (byClass.get(label) || 0) + Math.max(0, _fm.num(holding && holding.currentValue)));
   }
@@ -171,12 +193,57 @@ function computeAssetAllocation(db) {
     .sort((a, b) => b.value - a.value || a.label.localeCompare(b.label));
 }
 
+/* Met: ticked off by hand, or the savings already cover the target. */
+function isGoalComplete(goal) {
+  if (!goal) return false;
+  if (goal.fulfilled) return true;
+  const { target, saved, hasSavings } = _fm.goalFunding(goal);
+  return Boolean(hasSavings && target > 0 && saved >= target);
+}
+
+/* Where one month of in-hand pay goes. Investments taken before pay arrives are
+   reported apart, because they are not part of in-hand. */
+function computeSalarySplit(db) {
+  const t = computeHomeTotals(db);
+  const items = entries => entries.filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1])
+    .map(([label, value]) => ({ label, value }));
+  const invested = {}, atSource = {}, emis = {};
+  for (const i of ((db && db.monthlyInvestments) || [])) {
+    if (!i) continue;
+    const bucket = (i.deductedFrom || "IN HAND") === "IN HAND" ? invested : atSource;
+    const key = i.category || "Other";
+    bucket[key] = (bucket[key] || 0) + _fm.num(i.amount);
+  }
+  for (const l of ((db && db.loans) || [])) {
+    if (!l || l.status === "closed") continue;
+    const key = l.name || l.lender || "Loan";
+    emis[key] = (emis[key] || 0) + _fm.loanState(l).emi;
+  }
+  const buckets = [
+    { id: "expenses", label: "Expenses", value: t.pureExpenses, items: items(Object.entries(t.byGroup)) },
+    { id: "emi", label: "Loan EMIs", value: t.emiTotal, items: items(Object.entries(emis)) },
+    { id: "invested", label: "Invested", value: t.invInHand, items: items(Object.entries(invested)) },
+    { id: "left", label: "Left in hand", value: Math.max(0, t.surplus), items: [] },
+  ];
+  const base = Math.max(t.inHand, t.outflow);
+  for (const b of buckets) b.share = base > 0 ? b.value / base : 0;
+  const beforePay = items(Object.entries(atSource));
+  return {
+    inHand: t.inHand,
+    outflow: t.outflow,
+    overspent: Math.max(0, -t.surplus),
+    buckets,
+    atSource: beforePay.reduce((s, x) => s + x.value, 0),
+    atSourceItems: beforePay,
+  };
+}
+
 function computeGoalsProgress(db) {
   const goals = Array.isArray(db && db.goals) ? db.goals : [];
-  const doneCount = goals.filter(goal => goal && goal.fulfilled).length;
+  const doneCount = goals.filter(isGoalComplete).length;
   const orderedGoals = goals.slice()
     .sort((a, b) => String(a.estimatedDate || "2999").localeCompare(String(b.estimatedDate || "2999")));
-  const openGoals = orderedGoals.filter(goal => goal && !goal.fulfilled);
+  const openGoals = orderedGoals.filter(goal => goal && !isGoalComplete(goal));
   return {
     goals,
     orderedGoals,
@@ -197,6 +264,7 @@ function buildMonthlySnapshot(db, monthOrDate) {
   }
   return {
     month: currentMonthKey(monthOrDate),
+    cashExcluded: true,
     netWorth: _round2(t.netWorth),
     assets: _round2(t.assets),
     liabilities: _round2(t.liabilities),
@@ -435,8 +503,8 @@ function goalsSummaryInsight(db, opts) {
   const goals = (db && db.goals) || [];
   if (!goals.length) return null;
   const fmt = _makeFmt(opts);
-  const fulfilled = goals.filter(g => g && g.fulfilled).length;
-  const openGoals = goals.filter(g => g && !g.fulfilled);
+  const fulfilled = goals.filter(isGoalComplete).length;
+  const openGoals = goals.filter(g => g && !isGoalComplete(g));
   const openValue = openGoals.reduce((s, g) => s + _fm.num(g.currentMarketValue || g.value), 0);
   const tone = openGoals.length === 0 ? "good" : "neutral";
   const number = fmt.hideValues ? "••• of •••" : `${fulfilled} of ${goals.length}`;
@@ -448,9 +516,9 @@ function goalsSummaryInsight(db, opts) {
     value: goals.length ? fulfilled / goals.length : 0,
     explanation: openGoals.length
       ? `${openGoals.length} open goal(s) totaling ${fmt.money(openValue)} ahead.`
-      : "Every recorded family goal is marked fulfilled.",
-  }, fmt, tone, tone === "good" ? "✓" : "•", `${number} goals are fulfilled.`,
-  `${number} goals are fulfilled.`);
+      : "Every recorded family goal is funded or fulfilled.",
+  }, fmt, tone, tone === "good" ? "✓" : "•", `${number} goals are funded or fulfilled.`,
+  `${number} goals are funded or fulfilled.`);
 }
 
 function momOutflowInsight(snapshots, opts) {
@@ -522,7 +590,10 @@ function computeHomeInsights(db, opts) {
 }
 
 function computeNetWorthTrend(snapshots) {
-  const clean = _cleanSnapshots(snapshots);
+  let clean = _cleanSnapshots(snapshots);
+  /* Months saved while bank balances still counted would show as a false fall. */
+  const marked = new Set((snapshots || []).filter(s => s && s.cashExcluded).map(s => s.month));
+  if (marked.size) clean = clean.filter(s => marked.has(s.month));
   if (clean.length < 2) {
     return {
       hasTrend: false,
@@ -539,7 +610,7 @@ function computeNetWorthTrend(snapshots) {
   const vals = clean.map(s => _fm.num(s.netWorth));
   const min = Math.min(...vals);
   const max = Math.max(...vals);
-  const delta = _fm.num(latest.netWorth) - _fm.num(previous.netWorth);
+  const delta = Math.round(_fm.num(latest.netWorth) - _fm.num(previous.netWorth));   // paise are not a movement
   const pct = Math.abs(_fm.num(previous.netWorth)) > 0 ? delta / Math.abs(_fm.num(previous.netWorth)) : null;
   return {
     hasTrend: true,
@@ -568,6 +639,8 @@ if (typeof module !== "undefined" && module.exports) {
     topSpendingGroups,
     computeAssetAllocation,
     computeGoalsProgress,
+    isGoalComplete,
+    computeSalarySplit,
     buildMonthlySnapshot,
     recordMonthlySnapshot,
     savingsRateBand,

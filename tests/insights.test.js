@@ -14,6 +14,8 @@ const {
   topSpendingGroups,
   computeAssetAllocation,
   computeGoalsProgress,
+  isGoalComplete,
+  computeSalarySplit,
   buildMonthlySnapshot,
   recordMonthlySnapshot,
   savingsRateBand,
@@ -313,7 +315,7 @@ test("buildMonthlySnapshot & recordMonthlySnapshot append once per calendar mont
   const db = makeTestDB();
   const snap = buildMonthlySnapshot(db, "2026-12");
   assert.deepEqual(Object.keys(snap).sort(),
-    ["assets", "byGroup", "inHand", "investments", "liabilities", "month", "netWorth", "outflow"]);
+    ["assets", "byGroup", "cashExcluded", "inHand", "investments", "liabilities", "month", "netWorth", "outflow"]);
   assert.equal(snap.month, "2026-12");
   assert.equal(snap.netWorth, snap.assets - snap.liabilities);
   assert.equal(snap.byGroup["Family Help"], undefined);
@@ -356,4 +358,37 @@ test("browser load: classic scripts share finance-math's const bindings", () => 
   }
   assert.equal(vm.runInContext("computeHomeTotals({}).netWorth", context), 0);
   assert.equal(vm.runInContext("computeGoalsProgress({goals:[{value:100,savedSoFar:25}]}).goalProgress[0].funded", context), 0.25);
+});
+
+test("a home layout never rearranged takes the new card order and keeps what was hidden", () => {
+  const first = ["netWorthTrend", "monthlyCashflow", "spendBySection", "insights", "goalsProgress", "assetAllocation", "fire"]
+    .map(id => ({ id, visible: id !== "insights" }));
+  const out = normalizeHomeWidgets(first);
+  assert.deepEqual(out.map(w => w.id), DEFAULT_HOME_WIDGETS.map(w => w.id));
+  assert.equal(out.find(w => w.id === "insights").visible, false);
+  assert.ok(out.find(w => w.id === "liquidity").visible);
+});
+
+test("computeSalarySplit divides in-hand into expenses, EMIs, investments and what is left", () => {
+  const split = computeSalarySplit({
+    income: { persons: [{ name: "A", salaryYears: [{ year: 2030, components: [{ name: "Basic", amount: 1000, type: "earning" }] }] }] },
+    expenses: [{ group: "Food", amount: 300 }, { group: "Rent", amount: 200 }],
+    monthlyInvestments: [{ category: "SIP", amount: 100 }, { category: "PF", amount: 50, deductedFrom: "SALARY" }],
+  });
+  assert.deepEqual(split.buckets.map(b => [b.id, b.value]),
+    [["expenses", 500], ["emi", 0], ["invested", 100], ["left", split.inHand - 600]]);
+  assert.equal(split.atSource, 50);
+  assert.equal(Math.round(split.buckets.reduce((s, b) => s + b.share, 0) * 1000), 1000);
+});
+
+test("a goal is complete when ticked off or when savings cover it", () => {
+  assert.equal(isGoalComplete({ fulfilled: true, value: 100 }), true);
+  assert.equal(isGoalComplete({ value: 100, savedSoFar: 100 }), true);
+  assert.equal(isGoalComplete({ value: 100, savedSoFar: 99 }), false);
+  assert.equal(isGoalComplete({ value: 100 }), false);
+});
+
+test("months saved before cash balances were left out do not show as a fall", () => {
+  const trend = computeNetWorthTrend([{ month: "2030-01", netWorth: 900 }, { month: "2030-02", netWorth: 500, cashExcluded: true }]);
+  assert.equal(trend.hasTrend, false);
 });

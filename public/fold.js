@@ -20,7 +20,6 @@
     el("foldEnabled").checked=state.enabled;
     el("foldEnabled").disabled=busy;
     el("foldActions").hidden=!state.enabled;
-    el("foldImport").hidden=!state.enabled;
     if(!state.enabled){el("foldState").textContent=notice||"Fold is off. The app works fully without it.";el("foldState").className=notice?"negative":"";return;}
     const problem=notice||state.lastError||"";
     el("foldState").textContent=busy?"Working…":problem||describe();
@@ -43,10 +42,24 @@
     try{await refresh();}catch(error){paint();}
   }
   el("foldEnabled").onchange=()=>{const enabled=el("foldEnabled").checked;act(()=>call("/api/fold/enabled",{enabled}));};
+  /* Inside the app, let it write its pending edits before the import changes the file. */
+  const flushParent=()=>window.parent===window?Promise.resolve():new Promise((resolve,reject)=>{
+    const failed=new Error("Unsaved changes could not be written, so nothing was imported.");
+    const settle=ok=>{clearTimeout(timer);window.removeEventListener("message",done);if(ok)resolve();else reject(failed);};
+    const done=event=>{if(event.origin===location.origin&&event.data&&event.data.type==="flushed")settle(event.data.ok);};
+    const timer=setTimeout(()=>settle(false),15000);
+    window.addEventListener("message",done);
+    window.parent.postMessage({type:"flush-save"},location.origin);
+  });
   el("foldImportRun").onclick=async()=>{
     try{
+      /* A planner edit still waiting to be sent goes first. */
+      if(window.flushFireSettings&&await window.flushFireSettings()===false)throw new Error("The planner could not save its changes, so nothing was imported.");
+      await flushParent();
       const done=await call("/api/fold/import",{});
-      el("foldImportState").textContent=`Added ${done.added.length}, updated ${done.updated.length}, unchanged ${done.unchanged.length}, skipped ${done.skipped.length}. Reload the page to refresh the plan.`;
+      el("foldImportState").textContent=`Added ${done.added.length}, updated ${done.updated.length}, unchanged ${done.unchanged.length}, skipped ${done.skipped.length}.`;
+      /* Inside the app, the app reloads its records; on its own page, reload this one. */
+      if(window.parent!==window)window.parent.postMessage({type:"invest-synced"},location.origin);else location.reload();
     }catch(error){el("foldImportState").textContent=error.message;}
   };
   el("foldConnect").onclick=()=>act(async()=>{

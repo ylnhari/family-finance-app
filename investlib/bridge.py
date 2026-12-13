@@ -27,6 +27,7 @@ ASSET_CLASS_SUBCATEGORY = {
     "managed_stocks": "Equity",
     "mutual_funds": "Mutual funds",
     "bonds": "Debt",
+    "other": "Other",   # a hand-made account: nothing says it is shares
 }
 
 

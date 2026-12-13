@@ -26,10 +26,6 @@ main{padding-bottom:64px}.card{padding:22px 24px;margin-bottom:20px}.notice{padd
 @media(max-width:760px){.fire-topbar,main{padding-left:14px;padding-right:14px}.fire-topbar{align-items:flex-start;flex-direction:column}.summary-grid,.input-grid{grid-template-columns:1fr}.card{padding:18px}.data-row{grid-template-columns:1fr 1fr}.data-row>*:nth-child(n+3){grid-column:auto}.top-actions{width:100%}.top-actions button{flex:1}}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;animation:none!important;transition:none!important}}
 
-/* ---- two-phase plan (styles in fire-plan.css) ---- */
-#plan-root{min-height:0;margin-bottom:20px;padding:22px;border:1px solid var(--fire-line);border-radius:18px}
-#plan-root[hidden]{display:none}
-@media(max-width:760px){#plan-root{padding:14px 12px}}
 .data-row .source{justify-self:start}
 .fold-actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.fold-actions button,.fold-actions .toggle{min-height:40px}.fold-actions [hidden]{display:none}#foldState{margin:0 0 12px}#foldState.negative{color:var(--fire-bad)}
 .fold-switch{display:inline-flex;margin-bottom:12px;min-height:40px}#foldActions[hidden]{display:none}

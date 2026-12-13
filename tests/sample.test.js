@@ -191,6 +191,10 @@ test("sample: monthly snapshots drive home trend and month-over-month insight", 
   const trend = computeNetWorthTrend(DB.snapshots);
   assert.equal(trend.hasTrend, true);
   assert.ok(trend.delta > 0, "demo net worth grows across snapshots");
+  /* Cash is left out on both sides, so the demo never shows a drop that did not happen. */
+  const now = computeHomeTotals(DB), last = DB.snapshots[DB.snapshots.length - 1];
+  assert.equal(last.cashExcluded, true);
+  assert.ok(Math.round(now.netWorth) >= last.netWorth, `today ${now.netWorth} is not below the last snapshot ${last.netWorth}`);
   const insights = computeHomeInsights(DB);
   assert.ok(insights.length >= 1 && insights.length <= 4, "up to 4 home insights generated");
   const mom = insights.find(c => c.id === "mom-outflow");
@@ -207,6 +211,7 @@ test("sample: spending groups visibly demonstrate top six plus Other", () => {
 test("demo data carries FIRE settings for the planner page", () => {
   const fire = require("../samples/demo-finances.json").settings.fire;
   assert.ok(fire.plan.targetAge > 0, "demo shows the planner's chosen age");
+  assert.ok(fire.plan.healthCover > 0, "demo shows a health cover");
   assert.ok(fire && fire.plan.collegeCost > 0 && fire.plan.houseCost > 0 && fire.plan.parentsYearly > 0);
 });
 
@@ -224,4 +229,10 @@ test("sample: FIRE history is comparable with today's projection", () => {
 test("demo data shows a row imported from Fold", () => {
   const demo = require("../samples/demo-finances.json");
   assert.ok(demo.portfolio.some(row => row.source === "fold" && row.foldKey));
+});
+
+test("sample: pot notes and every home card's page have demo records", () => {
+  const demo = require("../samples/demo-finances.json");
+  assert.ok(demo.settings.fire.potNotes.health.length);
+  for (const key of ["cards", "documents", "ledgers"]) assert.ok(demo[key].length, key);
 });

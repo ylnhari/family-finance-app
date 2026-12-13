@@ -15,6 +15,7 @@ async function loadDB() {
   dataRevision = r.headers.get("ETag");
   if (!dataRevision) throw new Error("Server did not provide a data version");
   DB = await r.json();
+  savedCount = editCount;   // what is on screen is now what is saved
   migrate();
 }
 function migrate() {
@@ -149,12 +150,28 @@ function addPred(key, val) {
   const l = predList(key);
   if (!l.includes(val)) l.push(val);
 }
+let editCount = 0, savedCount = 0;   // edits made, and edits the server has confirmed
 function save(immediate) {
+  editCount++;
   setSaveStatus("saving");
   clearTimeout(saveTimer);
   saveTimer = setTimeout(doSave, immediate ? 0 : 600);
 }
-async function doSave() {
+let saveChain = Promise.resolve();
+/* One write at a time: two in flight would share a data version and the second be refused. */
+function doSave() {
+  saveChain = saveChain.then(writeData);
+  return saveChain;
+}
+/* Resolves false when an edit could not be written, so nothing overwrites or reloads over it. */
+function flushPendingSave() {
+  clearTimeout(saveTimer);
+  return saveChain
+    .then(() => (editCount > savedCount ? doSave() : null))
+    .then(() => savedCount >= editCount);
+}
+async function writeData() {
+  const covers = editCount;
   try {
     if (!dataRevision) throw new Error("Data version unavailable; reload before saving");
     const snapRes = recordMonthlySnapshot(DB.snapshots, DB, new Date(), MAX_SNAPSHOTS);
@@ -173,9 +190,10 @@ async function doSave() {
     }
     dataRevision = r.headers.get("ETag");
     if (!dataRevision) throw new Error("Server did not return a data version");
+    savedCount = covers;
     if (snapRes.appended) DB.snapshots = snapRes.snapshots;
     DB.settings.lastUpdated = j.lastUpdated;
-    setSaveStatus("saved");
+    setSaveStatus(editCount > covers ? "saving" : "saved");
     el("#lastUpdated").textContent = "Updated " + fmtDateTime(j.lastUpdated);
     if (snapRes.appended && currentPage === "dashboard") render();
   } catch (e) {
@@ -198,6 +216,17 @@ const el = (q, root) => (root || document).querySelector(q);
 const els = (q, root) => [...(root || document).querySelectorAll(q)];
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+/* A value going into an inline handler: a JS string first, then safe for the attribute. */
+const jsArg = v => esc(JSON.stringify(String(v ?? "")));
+/* A link someone saved: web and mail addresses only; a bare path is fine, other schemes are dead. */
+const safeHref = url => {
+  const clean = String(url ?? "").replace(/[\u0000-\u0020]/g, "");
+  return /^[a-z][a-z0-9+.-]*:/i.test(clean) && !/^(https?|mailto):/i.test(clean) ? "#" : esc(url);
+};
+/* An amount you can edit in place; only a mask while values are hidden. */
+const amountCell = (value, onchange) => `<td class="num">${hideValues ? "••••"
+  : `<input class="inline-input" value="${value}" onchange="${onchange}">`}</td>`;
+const hiddenAttrs = () => hideValues ? 'type="password" readonly' : 'type="number"';
 /* num() and validAmount() live in finance-math.js (loaded first) */
 /* small ⓘ tooltip — explains a term/column without cluttering the page (native title) */
 const info = t => `<span class="info" title="${esc(t)}">ⓘ</span>`;
@@ -416,6 +445,8 @@ function navigate(page) {
   currentPage = page;
   if (typeof _pageLimits === "object") _pageLimits = {};  // fresh "show more" limits per page visit
   els("#nav button").forEach(b => b.classList.toggle("active", b.dataset.page === page));
+  const current = el("#nav button.active");   // on a phone the menu is one scrolling row
+  if (current && window.innerWidth <= 760) current.scrollIntoView({ block: "nearest", inline: "center" });
   render();
 }
 function render() {
@@ -439,6 +470,22 @@ function render() {
   main.innerHTML = PAGES[currentPage] ? PAGES[currentPage]() : "<p>Unknown page</p>";
   const hook = window["after_" + currentPage];
   if (typeof hook === "function") hook();
+  labelTableCells(main);
+}
+/* On a phone each row is shown as a card, so every cell carries its column's heading. */
+function labelTableCells(root) {
+  root.querySelectorAll(".table-wrap table").forEach(table => {
+    const heads = [...table.querySelectorAll("thead th")].map(th => th.textContent.replace("ⓘ", "").trim());
+    if (!heads.length) return;
+    table.classList.add("stack");
+    table.querySelectorAll("tbody tr, tfoot tr").forEach(tr => {
+      let column = 0;
+      [...tr.cells].forEach(cell => {
+        if (column && heads[column]) cell.dataset.label = heads[column];
+        column += cell.colSpan;
+      });
+    });
+  });
 }
 
 /* ---- freshness: the embedded invest tab tells us (via postMessage) when a broker/NSE
@@ -448,6 +495,9 @@ window.addEventListener("message", e => {
   if (e.origin !== location.origin) return;
   if (!e.data) return;
   if (e.data.type === "invest-synced") return onInvestSynced();
+  if (e.data.type === "flush-save") {   // a frame is about to change the file itself
+    return flushPendingSave().then(ok => e.source.postMessage({ type: "flushed", ok }, location.origin));
+  }
   if (e.data.type === "fire-ready") {
     e.source.postMessage({ type: "fire-data", db: DB, hideValues }, location.origin);
     return;
@@ -459,14 +509,15 @@ window.addEventListener("message", e => {
   if (e.data.type === "fire-save-settings") {
     DB.settings.fire = FireModel.normalizeFireSettings(e.data.settings);
     save(true);
+    /* The planner that sent this has already redrawn; rendering here would only echo it back. */
     e.source.postMessage({ type: "fire-saved", settings: DB.settings.fire }, location.origin);
-    render();
   }
 });
 async function onInvestSynced() {
   try {
-    clearTimeout(saveTimer);
-    await doSave();          // flush any pending/debounced local edits first
+    /* Flush only real edits: after a Fold import the file is newer than this page,
+       and saving an unchanged copy over it would be refused as a conflict. */
+    if (!await flushPendingSave()) throw new Error("unsaved changes could not be written; reload after checking them");
     await loadDB();          // re-fetch /api/data (server-owned liveSync rows included)
     render();
     saveIfFireHistoryMoved();
@@ -495,7 +546,7 @@ function barChart(items, opts) {
   return items.map((i, ix) => `
     <div class="bar-row">
       <div class="bar-label" title="${esc(i.label)}">${esc(i.label)}</div>
-      <div class="bar-track"><div class="bar-fill" style="width:${(i.value / max * 100).toFixed(1)}%;background:${i.color || PALETTE[ix % PALETTE.length]}"></div></div>
+      <div class="bar-track"><div class="bar-fill" style="${hideValues ? "min-width:0;" : ""}width:${hideValues ? 0 : (i.value / max * 100).toFixed(1)}%;background:${i.color || PALETTE[ix % PALETTE.length]}"></div></div>
       <div class="bar-val">${esc((opts && opts.fmt ? opts.fmt : fmtMoney)(i.value))}</div>
     </div>`).join("") || '<div class="empty">No data</div>';
 }
@@ -506,7 +557,7 @@ function donutChart(items, size, opts) {
   size = size || 170;
   const r = size / 2 - 12, c = size / 2, circ = 2 * Math.PI * r;
   let off = 0;
-  const segs = opts.hideValues
+  const segs = hideValues
     ? `<circle r="${r}" cx="${c}" cy="${c}" fill="none" stroke="var(--line)" stroke-width="20"/>`
     : items.map((i, ix) => {
     const frac = i.value / total, dash = frac * circ;
@@ -517,9 +568,9 @@ function donutChart(items, size, opts) {
   }).join("");
   const legend = items.map((i, ix) => {
     const value = opts.showAmounts ? `${fmtMoney(i.value)} · ` : "";
-    return `<span><i class="dot" style="background:${i.color || PALETTE[ix % PALETTE.length]}"></i>${esc(i.label)} <b>${esc(value + fmtPct(i.value / total))}</b></span>`;
+    return `<span><i class="dot" style="background:${i.color || PALETTE[ix % PALETTE.length]}"></i>${esc(i.label)} <b>${esc(value + (hideValues ? "•••" : fmtPct(i.value / total)))}</b></span>`;
   }).join("");
-  return `<div class="donut-wrap"><svg width="${size}" height="${size}">${segs}
+  return `<div class="donut-wrap"><svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">${segs}
     <text x="${c}" y="${c - 3}" text-anchor="middle" font-size="15" font-weight="700" fill="var(--ink)">${esc(fmtMoney(total, true))}</text>
     <text x="${c}" y="${c + 14}" text-anchor="middle" font-size="10.5" fill="var(--muted)">total</text></svg>
     <div class="legend" style="flex-direction:column;align-items:flex-start">${legend}</div></div>`;
@@ -558,7 +609,7 @@ function liveSyncBadge(p) {
 
 /* paired horizontal bars per row — e.g. Invested vs Current value, with return % */
 function compareBars(items, aLabel, bLabel, aColor, bColor) {
-  aColor = aColor || "#5b7a99"; bColor = bColor || "var(--green)";
+  aColor = aColor || "var(--home-chart-8)"; bColor = bColor || "var(--green)";
   if (!items.length) return '<div class="empty">No data</div>';
   const max = Math.max(...items.flatMap(i => [i.a, i.b]), 1);
   const legend = `<div class="legend" style="margin-bottom:14px">
@@ -572,11 +623,20 @@ function compareBars(items, aLabel, bLabel, aColor, bColor) {
         <span class="small muted" style="white-space:nowrap">${fmtMoney(i.a)} → <b style="color:var(--ink)">${fmtMoney(i.b)}</b>
           <span class="${ret >= 0 ? "pos" : "neg"}">${i.a ? fmtPct(ret) : "–"}</span></span>
       </div>
-      <div class="bar-track" style="height:11px;margin-bottom:4px"><div class="bar-fill" style="width:${(i.a / max * 100).toFixed(1)}%;background:${aColor}"></div></div>
-      <div class="bar-track" style="height:11px"><div class="bar-fill" style="width:${(i.b / max * 100).toFixed(1)}%;background:${bColor}"></div></div>
+      <div class="bar-track" style="height:11px;margin-bottom:4px"><div class="bar-fill" style="width:${hideValues ? 0 : (i.a / max * 100).toFixed(1)}%;background:${aColor}"></div></div>
+      <div class="bar-track" style="height:11px"><div class="bar-fill" style="width:${hideValues ? 0 : (i.b / max * 100).toFixed(1)}%;background:${bColor}"></div></div>
     </div>`;
   }).join("");
   return legend + rows;
+}
+
+/* Whole percentages that add up to the rounded total (largest remainder). */
+function roundedShares(values) {
+  const whole = values.map(Math.floor);
+  let left = Math.round(values.reduce((s, v) => s + v, 0)) - whole.reduce((s, v) => s + v, 0);
+  values.map((v, i) => [v - whole[i], i]).sort((a, b) => b[0] - a[0])
+    .forEach(([, i]) => { if (left > 0) { whole[i] += 1; left -= 1; } });
+  return whole;
 }
 
 /* single horizontal bar split into proportional colored segments + legend */
@@ -585,10 +645,11 @@ function stackedBar(segments, opts) {
   segments = segments.filter(s => s.value > 0);
   const total = opts.total || segments.reduce((s, x) => s + x.value, 0);
   if (total <= 0) return '<div class="empty">No data</div>';
+  const shown = roundedShares(segments.map(s => s.value / total * 100));
   const segs = segments.map((s, ix) => {
     const pct = s.value / total * 100;
-    return `<div title="${esc(s.label)}: ${fmtMoney(s.value)} (${pct.toFixed(1)}%)"
-      style="width:${pct.toFixed(2)}%;background:${s.color || PALETTE[ix % PALETTE.length]};display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px;font-weight:700;overflow:hidden;white-space:nowrap">${pct >= 9 ? Math.round(pct) + "%" : ""}</div>`;
+    return `<div title="${esc(s.label)}: ${fmtMoney(s.value)}${hideValues ? "" : ` (${pct.toFixed(1)}%)`}"
+      style="width:${(hideValues ? 100 / segments.length : pct).toFixed(2)}%;background:${s.color || PALETTE[ix % PALETTE.length]};display:flex;align-items:center;justify-content:center;color:var(--bar-ink);text-shadow:var(--bar-shadow);font-size:11px;font-weight:700;overflow:hidden;white-space:nowrap">${!hideValues && pct >= 9 ? shown[ix] + "%" : ""}</div>`;
   }).join("");
   const legend = segments.map((s, ix) =>
     `<span><i class="dot" style="background:${s.color || PALETTE[ix % PALETTE.length]}"></i>${esc(s.label)} <b>${fmtMoney(s.value)}</b></span>`).join("");
@@ -598,7 +659,7 @@ function stackedBar(segments, opts) {
 
 /* semicircle gauge (0..1) with a big centre label */
 function gaugeArc(frac, bigLabel, subLabel, color) {
-  const p = Math.max(0, Math.min(1, frac || 0));
+  const p = hideValues ? 0 : Math.max(0, Math.min(1, frac || 0));
   color = color || "var(--accent)";
   const W = 200, H = 118, cx = 100, cy = 104, r = 80, sw = 18;
   const pt = a => [cx + r * Math.cos(a), cy - r * Math.sin(a)];
@@ -616,7 +677,7 @@ function signedBars(items) {
   if (!items.length) return '<div class="empty">No data</div>';
   const max = Math.max(...items.map(i => Math.abs(i.value)), 1);
   return items.map(i => {
-    const pct = Math.abs(i.value) / max * 50;
+    const pct = hideValues ? 0 : Math.abs(i.value) / max * 50;
     const pos = i.value >= 0;
     return `<div class="bar-row" style="font-size:12.5px">
       <div class="bar-label" title="${esc(i.label)}">${esc(i.label)}</div>
@@ -676,242 +737,351 @@ function totalExpenses() {        // recurring monthly outflow incl. investments
 }
 function pureExpenses() { return expenseTotal(DB.expenses, expenseGroupMeta()); }
 function activeLoans() { return DB.loans.filter(l => l.status !== "closed"); }
+function rowDate(row) {
+  const fromFold = row.foldAsOf || (String(row.notes || "").match(/as of (\d{4}-\d{2}-\d{2})/) || [])[1] || "";
+  return [fromFold, row.updatedOn || ""].sort().pop();
+}
+function balanceDate(row) {
+  const day = rowDate(row);
+  return day ? "updated " + fmtDate(day) : "date not recorded";
+}
 function portfolioTotals() {
   let cur = 0, inv = 0;
-  DB.portfolio.forEach(p => { cur += num(p.currentValue); inv += num(p.invested); });
+  countedHoldings(DB.portfolio).forEach(p => { cur += num(p.currentValue); inv += num(p.invested); });
   return { cur, inv };
 }
 function goldTotal() { return DB.gold.reduce((s, g) => s + num(g.grams) * num(g.perGramValue), 0); }
 function liabilitiesTotal() { return activeLoans().reduce((s, L) => s + loanState(L).balance, 0); }
 
 /* ================= DASHBOARD (Fold-inspired home) ================= */
-function renderNetWorthTrendSVG(trend) {
-  const pts = trend.points;
-  const W = 640, H = 190, padL = 62, padR = 20, padT = 18, padB = 34;
-  const plotW = W - padL - padR, plotH = H - padT - padB;
-  const min = trend.min, max = trend.max;
-  const span = max - min;
-  const yMin = span > 0 ? min - span * 0.12 : min - 1000;
-  const yMax = span > 0 ? max + span * 0.12 : max + 1000;
-  const ySpan = (yMax - yMin) || 1;
-  const xAt = i => padL + (pts.length > 1 ? (i / (pts.length - 1)) * plotW : plotW / 2);
-  const yAt = v => padT + plotH - ((num(v) - yMin) / ySpan) * plotH;
+/* ---------- home cards ---------- */
+const HOME_SPANS = { netWorthTrend: 12, monthlyCashflow: 12, spendBySection: 4, spendDonut: 4, investmentMix: 4,
+  assetAllocation: 8, liquidity: 4, performance: 6, loans: 6, goalsProgress: 5, insights: 4, fire: 3,
+  income: 4, family: 4, live: 4, cards: 4, lending: 4, documents: 4 };
 
-  const coords = pts.map((s, i) => [xAt(i), yAt(s.netWorth), s]);
-  const curve = coords.slice(1).map(([x, y], i) => {
-    const [px, py] = coords[i];
-    const midX = (px + x) / 2;
-    return `C ${midX.toFixed(1)} ${py.toFixed(1)}, ${midX.toFixed(1)} ${y.toFixed(1)}, ${x.toFixed(1)} ${y.toFixed(1)}`;
-  }).join(" ");
-  const firstX = coords[0][0].toFixed(1), firstY = coords[0][1].toFixed(1);
-  const lastX = coords[coords.length - 1][0].toFixed(1);
-  const baseY = (padT + plotH).toFixed(1);
-  const linePath = `M ${firstX} ${firstY} ${curve}`;
-  const areaPath = `M ${firstX} ${baseY} L ${firstX} ${firstY} ${curve} L ${lastX} ${baseY} Z`;
-  const gridVals = [yMax, (yMax + yMin) / 2, yMin];
-  const grid = gridVals.map(v => {
-    const y = yAt(v).toFixed(1);
-    return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--line)" stroke-dasharray="3 4"/>` +
-      `<text x="${padL - 8}" y="${Number(y) + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${esc(fmtMoney(v, true))}</text>`;
-  }).join("");
-  const step = pts.length <= 6 ? 1 : Math.ceil(pts.length / 6);
-  const xLabels = coords.filter((_, i) => i === 0 || i === coords.length - 1 || i % step === 0)
-    .map(([x, , s]) => `<text x="${x.toFixed(1)}" y="${H - 10}" text-anchor="middle" font-size="11" fill="var(--muted)">${esc(s.month)}</text>`)
-    .join("");
-  const [latestX, latestY, latest] = coords[coords.length - 1];
-  const latestMarker = `<circle cx="${latestX.toFixed(1)}" cy="${latestY.toFixed(1)}" r="4.2" fill="var(--panel)" stroke="var(--accent)" stroke-width="2.5">` +
-    `<title>${esc(latest.month)}: ${esc(fmtMoney(latest.netWorth))}</title></circle>` +
-    `<text x="${(latestX - 8).toFixed(1)}" y="${Math.max(11, latestY - 10).toFixed(1)}" text-anchor="end" font-size="11" font-weight="700" fill="var(--accent)">${esc(fmtMoney(latest.netWorth, true))}</text>`;
+function homeCard(id, title, meta, body, extraClass = "") {
+  return `<section class="home-widget ${extraClass}" data-widget="${id}" style="--span:${HOME_SPANS[id] || 6}">
+    <div class="home-widget-head"><h2>${esc(title)}</h2><div class="home-widget-meta">${meta || ""}</div></div>
+    ${body}</section>`;
+}
+const homeLink = (page, label) => `<button class="home-link-btn" onclick="navigate(${jsArg(page)})">${esc(label)} →</button>`;
+const homeEmpty = (text, page, action) => `<div class="home-empty-card"><div>${esc(text)}</div>
+  <button class="btn small secondary" onclick="navigate(${jsArg(page)})">${esc(action)}</button></div>`;
+const homeColored = items => items.map((item, ix) => ({ ...item, color: HOME_PALETTE[ix % HOME_PALETTE.length] }));
 
-  return `<div class="home-trend-wrap"><svg class="home-trend-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Net worth trend chart">
-    ${grid}
-    <path d="${areaPath}" fill="var(--accent-soft)" fill-opacity="0.55"/>
-    <path d="${linePath}" fill="none" stroke="var(--accent)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-    ${latestMarker}
-    ${xLabels}
-  </svg></div>`;
+function netWorthSpark(points, label = "Net worth") {
+  const W = 220, H = 34, values = points.map(p => num(p.netWorth));
+  const min = Math.min(...values), span = (Math.max(...values) - min) || 1;
+  const at = values.map((v, i) => [(3 + i / (values.length - 1) * (W - 6)).toFixed(1), (H - 4 - (v - min) / span * (H - 8)).toFixed(1)]);
+  const line = at.map(p => p.join(",")).join(" ");
+  const dots = at.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="2.5" fill="var(--accent)"/>`).join("");
+  return `<svg class="home-spark" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)}, ${values.length} points">
+    <polyline points="${line}" fill="none" stroke="var(--accent)" stroke-width="2" vector-effect="non-scaling-stroke"/>${dots}</svg>`;
+}
+
+function slimBar(segments, total, label) {
+  if (hideValues || total <= 0) return `<div class="home-bar" aria-label="${esc(label)} hidden"><i class="neutral" style="width:100%"></i></div>`;
+  return `<div class="home-bar" role="img" aria-label="${esc(label)}">${segments.filter(s => s.value > 0).map(s => {
+    const pct = s.value / total * 100;
+    return `<i style="width:${pct.toFixed(2)}%;background:${s.color}" title="${esc(s.label)}: ${esc(fmtMoney(s.value))} (${pct.toFixed(1)}%)">${pct >= 8 ? Math.round(pct) + "%" : ""}</i>`;
+  }).join("")}</div>`;
 }
 
 function renderHomeWidget(id, totals) {
-  if (id === "fire") {
-    const fire = FireModel.computeFirePlan(DB, DB.settings.fire);
-    let primary = "Add income and expenses";
-    let secondary = "Open the planner to complete the required inputs.";
-    if (fire.ready) {
-      if (fire.summary.status === "funded") primary = hideValues ? "Projection hidden" : `${fire.summary.yearsToFi.toFixed(1)} years to FI`;
-      else if (fire.summary.status === "cash-deficit") primary = "Spending exceeds income";
-      else if (fire.summary.status === "not-reached") primary = "Not reached by age 75";
-      else primary = "Review the projection";
-      secondary = hideValues ? "Target corpus hidden" : `Target corpus ${fmtMoney(fire.summary.targetCorpus)}. ${FireModel.movementText(FireModel.compareFireHistory(DB.fireHistory, FireModel.fireHistoryEntry(fire)))}`;
-    }
-    return `<section class="home-widget home-fire" data-widget="fire">
-      <div class="home-widget-head"><h2>FIRE</h2><span class="chip gray">Planner</span></div>
-      <div class="home-fire-value">${esc(primary)}</div><div class="muted">${esc(secondary)}</div>
-      <button class="home-link-btn" onclick="navigate('fire')">Open FIRE planner →</button>
-    </section>`;
-  }
   if (id === "netWorthTrend") {
     const trend = computeNetWorthTrend(DB.snapshots);
-    let changeChip = "";
-    let chart = "";
-    if (!trend.hasTrend) {
-      const single = trend.latest
-        ? `<span>Latest snapshot: <b>${esc(trend.latest.month)}</b> · ${esc(fmtMoney(trend.latest.netWorth))}</span>`
-        : "";
-      changeChip = `<span class="chip gray">${trend.count}/2 months</span>`;
-      chart = `<div class="home-trend-empty">
-        <span>Save changes in two calendar months to build the trend.</span>
-        ${single}
-        <button class="home-link-btn" onclick="navigate('portfolio')">Add a holding →</button>
-      </div>`;
-    } else {
-      const pos = trend.delta >= 0;
-      const pctText = trend.pct !== null ? ` (${pos ? "+" : "-"}${fmtPct(Math.abs(trend.pct))})` : "";
-      const deltaText = hideValues ? "•••• MoM" : `${pos ? "+" : "-"}${fmtMoney(Math.abs(trend.delta))}${pctText} MoM`;
-      changeChip = `<span class="chip ${hideValues ? "gray" : (pos ? "green" : "red")}">${esc(deltaText)}</span>`;
-      chart = hideValues
-        ? `<div class="home-chart-private">Net worth trend hidden</div>`
-        : renderNetWorthTrendSVG(trend);
+    let extra = "";
+    if (trend.hasTrend && !hideValues) {
+      const up = trend.delta >= 0;
+      extra = (trend.delta ? `<span class="${up ? "pos" : "neg"} small">${up ? "▲" : "▼"} ${esc(fmtMoney(Math.abs(trend.delta), true))} on last month</span>`
+        : `<span class="small muted">No change on last month</span>`) + netWorthSpark(trend.points);
     }
-    return `<section class="home-widget home-hero" data-widget="netWorthTrend">
-      <div class="home-widget-head"><h2>Net worth</h2>${changeChip}</div>
-      <div class="home-hero-value">${esc(fmtMoney(totals.netWorth))}</div>
-      <div class="home-hero-sub">${esc(fmtMoney(totals.assets))} assets · ${esc(fmtMoney(totals.liabilities))} liabilities</div>
-      ${chart}
+    const tile = (label, value, note, tone = "", more = "") => `<div class="home-stat"><span class="home-stat-label">${label}</span>
+      <b class="${hideValues ? "" : tone}">${esc(value)}</b><span class="small muted">${note}</span>${more}</div>`;
+    return `<section class="home-widget home-stats" data-widget="netWorthTrend" style="--span:12">
+      ${tile("Net worth", fmtMoney(totals.netWorth), `${esc(fmtMoney(totals.assets, true))} assets · ${esc(fmtMoney(totals.liabilities, true))} debt`, totals.netWorth >= 0 ? "pos" : "neg", extra)}
+      ${tile("Monthly in-hand", fmtMoney(totals.inHand), "take-home pay")}
+      ${tile("Monthly outflow", fmtMoney(totals.outflow), "expenses, EMIs, investments")}
+      ${tile("Monthly surplus", fmtMoney(totals.surplus), totals.surplus < 0 ? "spending more than in-hand" : "after all outflow", totals.surplus >= 0 ? "pos" : "neg")}
+      ${tile("Savings rate", hideValues ? "••••" : fmtPct(totals.savingsRate), "invested + surplus", totals.savingsRate >= 0 ? "pos" : "neg")}
     </section>`;
   }
 
   if (id === "monthlyCashflow") {
-    const flow = cashflowShares({ inHand: totals.inHand, spent: totals.spent, invested: totals.invInHand });
-    const rows = [
-      ["In-hand", totals.inHand],
-      ["Spent", totals.spent],
-      ["Invested", totals.invInHand],
-      ["Left", totals.surplus],
-    ];
-    const hasIncomeBaseline = flow.inHand > 0;
-    const flowBar = hideValues
-      ? `<div class="home-cashflow-visual is-hidden" aria-label="Cash-flow shares hidden">
-          <div class="home-cashflow-stack"><i class="neutral" style="width:100%"></i></div>
-          <div class="home-cashflow-caption">Cash-flow shares hidden</div></div>`
-      : `<div class="home-cashflow-visual${flow.overspent > 0 ? " is-over" : ""}">
-          <div class="home-cashflow-stack" aria-label="${hasIncomeBaseline ? "Spent, invested and left as shares of in-hand income" : "Outflow composition; no in-hand income baseline recorded"}">
-            <i class="spent" style="width:${(flow.spentWidth * 100).toFixed(2)}%" title="Spent: ${esc(hasIncomeBaseline ? fmtPct(flow.spentShare) : fmtMoney(flow.spent))}"></i>
-            <i class="invested" style="width:${(flow.investedWidth * 100).toFixed(2)}%" title="Invested: ${esc(hasIncomeBaseline ? fmtPct(flow.investedShare) : fmtMoney(flow.invested))}"></i>
-            ${flow.leftWidth > 0 ? `<i class="left" style="width:${(flow.leftWidth * 100).toFixed(2)}%" title="Left: ${esc(fmtPct(flow.leftShare))}"></i>` : ""}
-            ${flow.overspent > 0 && hasIncomeBaseline ? `<span class="income-marker" style="left:${(flow.incomeMarker * 100).toFixed(2)}%" title="In-hand limit"></span>` : ""}
-          </div>
-          <div class="home-cashflow-caption ${flow.overspent > 0 ? "neg" : ""}">${!hasIncomeBaseline
-            ? (flow.outflow > 0 ? `No in-hand income recorded; outflow is ${esc(fmtMoney(flow.outflow))}.` : "Add income to see cash-flow shares.")
-            : (flow.overspent > 0
-            ? `Overspent by ${esc(fmtMoney(flow.overspent))} (${esc(fmtPct(flow.overspentShare))} of in-hand)`
-            : `Spent ${esc(fmtPct(flow.spentShare))} · Invested ${esc(fmtPct(flow.investedShare))} · Left ${esc(fmtPct(flow.leftShare))}`)}</div>
-        </div>`;
-    return `<section class="home-widget home-month" data-widget="monthlyCashflow">
-      <div class="home-widget-head"><h2>This month</h2><span class="small muted">Recurring plan</span></div>
-      <div class="home-cashflow-rows">
-        ${rows.map(([label, value]) => `<div class="home-cashflow-row ${label === "Left" ? "total" : ""}">
-          <span>${label}</span><b class="${label === "Left" && !hideValues ? (value >= 0 ? "pos" : "neg") : ""}">${esc(fmtMoney(value))}</b>
-        </div>`).join("")}
-      </div>
-      ${flowBar}
-      <div class="home-card-foot">
-        <button class="home-link-btn" onclick="navigate('income')">Income →</button>
-        <button class="home-link-btn" onclick="navigate('expenses')">Expenses →</button>
-      </div>
-    </section>`;
-  }
-
-  if (id === "assetAllocation") {
-    const allocItems = computeAssetAllocation(DB)
-      .map((item, ix) => ({ ...item, color: HOME_PALETTE[ix % HOME_PALETTE.length] }));
-    const body = allocItems.length
-      ? donutChart(allocItems, undefined, { showAmounts: true, hideValues })
-      : `<div class="home-empty-card"><div>No portfolio holdings or gold recorded yet.</div>
-          <button class="btn small secondary" onclick="navigate('portfolio')">+ Add Holding</button></div>`;
-    return `<section class="home-widget" data-widget="assetAllocation">
-      <div class="home-widget-head"><h2>Allocation</h2>
-        <div class="home-widget-meta"><span>${esc(fmtMoney(totals.assets))}</span>
-          <button class="home-link-btn" onclick="navigate('portfolio')">Portfolio →</button></div></div>
-      ${body}
-    </section>`;
+    const split = computeSalarySplit(DB);
+    if (split.inHand <= 0 && split.outflow <= 0)
+      return homeCard(id, "Where your salary goes", "", homeEmpty("Add income and expenses to see where each month goes.", "income", "+ Add Income"));
+    const color = { expenses: "var(--cash-spent)", emi: "var(--home-chart-3)", invested: "var(--cash-invested)", left: "var(--cash-left)" };
+    const base = Math.max(split.inHand, split.outflow);
+    const columns = split.buckets.map(b => {
+      const top = b.items.slice(0, 5);
+      const rest = b.items.slice(5).reduce((s, x) => s + x.value, 0);
+      if (rest) top.push({ label: `${b.items.length - 5} more`, value: rest });
+      const note = b.id === "left" ? (split.overspent ? `Overspent by ${fmtMoney(split.overspent)}` : "Not yet assigned to anything")
+        : (top.length ? "" : "Nothing recorded");
+      return `<div class="home-split-col">
+        <span class="home-stat-label"><i class="dot" style="background:${color[b.id]}"></i>${esc(b.label)}</span>
+        <b>${esc(fmtMoney(b.value))}</b><span class="small muted">${hideValues ? "••••" : esc(fmtPct(b.share)) + " of " + (split.overspent ? "outflow" : "in-hand")}</span>
+        ${top.map(x => `<div class="home-line"><span>${esc(x.label)}</span><span>${esc(fmtMoney(x.value))}</span></div>`).join("")}
+        ${note ? `<span class="small ${split.overspent && b.id === "left" ? "neg" : "muted"}">${esc(note)}</span>` : ""}
+      </div>`;
+    }).join("");
+    const help = totals.outsideHelp > 0 ? withExternalHelpSummary({ inHand: totals.inHand, expenses: totals.pureExpenses,
+      totalOutflow: totals.outflow, outsideHelp: totals.outsideHelp, investments: totals.invInHand }) : null;
+    const notes = [
+      help && !hideValues ? `Outflow after help: <b>${esc(fmtMoney(help.outflow))}</b>.` : "",
+      split.atSource ? `Also invested before pay reaches you: <b>${esc(fmtMoney(split.atSource))}</b> (${esc(split.atSourceItems.map(x => x.label).join(", "))}).` : "",
+      help ? `With potential outside help of <b>${esc(fmtMoney(help.outsideHelp))}</b>: expenses ${esc(fmtMoney(help.expensesAfterHelp))}, savings ${esc(fmtMoney(help.savings))}${hideValues ? "" : " (" + esc(fmtPct(help.savingsRate)) + " of in-hand)"}.` : "",
+    ].filter(Boolean).map(text => `<p class="small muted">${text}</p>`).join("");
+    return homeCard(id, "Where your salary goes",
+      `<span>In-hand ${esc(fmtMoney(split.inHand))} a month</span>${homeLink("income", "Income")}${homeLink("expenses", "Expenses")}${homeLink("investments", "Investments")}`,
+      `${slimBar(split.buckets.map(b => ({ ...b, color: color[b.id] })), base, "Monthly split")}<div class="home-split">${columns}</div>
+      <div class="home-kept">${hideValues || split.inHand <= 0 ? "" : gaugeArc(Math.max(0, Math.min(1, totals.savingsRate)), fmtPct(totals.savingsRate), "of in-hand kept", totals.savingsRate >= 0 ? "var(--green)" : "var(--red)")}<div>${notes}</div></div>`);
   }
 
   if (id === "spendBySection") {
-    const groupItems = topSpendingGroups(totals.byGroup, 6)
-      .map(item => ({ ...item, color: "var(--accent)" }));
-    const helpNote = totals.outsideHelp > 0
-      ? `<div class="small muted">External help of ${esc(fmtMoney(totals.outsideHelp))}/mo tracked separately in Expenses.</div>`
-      : "";
-    const body = groupItems.length
-      ? (hideValues ? `<div class="home-chart-private">Spending chart hidden</div>` : barChart(groupItems)) + helpNote
-      : `<div class="home-empty-card"><div>No monthly expenses recorded yet.</div>
-          <button class="btn small secondary" onclick="navigate('expenses')">+ Add Expense</button></div>`;
-    return `<section class="home-widget" data-widget="spendBySection">
-      <div class="home-widget-head"><h2>Spending by group</h2>
-        <div class="home-widget-meta"><span>${esc(fmtMoney(totals.pureExpenses))}/mo</span>
-          <button class="home-link-btn" onclick="navigate('expenses')">Expenses →</button></div></div>
-      ${body}
-    </section>`;
+    const items = topSpendingGroups(totals.byGroup, 8);
+    if (totals.emiTotal) items.push({ label: "Loan EMIs", value: totals.emiTotal });
+    items.sort((a, b) => b.value - a.value);
+    return homeCard(id, "Outflow by group", `<span>${esc(fmtMoney(totals.spent))}/mo</span>`,
+      !items.length ? homeEmpty("No monthly expenses recorded yet.", "expenses", "+ Add Expense")
+        : hideValues ? `<div class="home-chart-private">Spending chart hidden</div>` : barChart(homeColored(items)));
   }
 
-  if (id === "insights") {
-    const cards = computeHomeInsights(DB, {
-      formatMoney: value => fmtMoney(value),
-      formatPct: value => fmtPct(value),
-      hideValues,
-    });
-    const body = cards.length
-      ? `<div class="home-insights-grid">${cards.map(ins => `
-          <article class="home-insight tone-${esc(ins.tone)}" data-insight="${esc(ins.id)}">
-            <span class="home-insight-icon" aria-hidden="true">${esc(ins.icon)}</span>
-            <p>${esc(ins.sentence)}</p>
-          </article>`).join("")}</div>`
-      : `<div class="home-empty-card"><div>Add income or expenses to unlock local insights.</div>
-          <button class="btn small secondary" onclick="navigate('income')">+ Add Income</button></div>`;
-    return `<section class="home-widget" data-widget="insights">
-      <div class="home-widget-head"><h2>Insights</h2><span class="small muted">From your local numbers</span></div>
-      ${body}
-    </section>`;
+  if (id === "spendDonut" || id === "investmentMix") {
+    const spend = id === "spendDonut";
+    const byKind = {};
+    if (spend) Object.assign(byKind, totals.byGroup);
+    else DB.monthlyInvestments.forEach(i => { const k = i.category || "Other"; byKind[k] = (byKind[k] || 0) + num(i.amount); });
+    const items = homeColored(Object.entries(byKind).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1])
+      .map(([label, value]) => ({ label, value })));
+    const title = spend ? "Spend by section" : "Monthly investment mix";
+    return homeCard(id, title, homeLink(spend ? "expenses" : "investments", spend ? "Expenses" : "Investments"),
+      items.length ? donutChart(items, 140, { hideValues })
+        : spend ? homeEmpty("No monthly expenses recorded yet.", "expenses", "+ Add Expense")
+          : homeEmpty("No monthly investments recorded yet.", "investments", "+ Add Investment"));
+  }
+
+  if (id === "assetAllocation") {
+    const all = computeAssetAllocation(DB);
+    const items = homeColored(all.filter(x => x.label !== "Liquidity"));
+    const total = items.reduce((s, x) => s + x.value, 0);
+    if (!all.length && !totals.liabilities)
+      return homeCard(id, "Allocation", "", homeEmpty("No holdings or gold recorded yet.", "portfolio", "+ Add Holding"));
+    const legend = items.map(x => `<span><i class="dot" style="background:${x.color}"></i>${esc(x.label)} <b>${esc(fmtMoney(x.value, true))}${hideValues ? "" : " · " + esc(fmtPct(x.value / (total || 1)))}</b></span>`).join("");
+    const holdings = countedHoldings(DB.portfolio).filter(p => num(p.currentValue) > 0)
+      .sort((a, b) => num(b.currentValue) - num(a.currentValue));
+    const detail = holdings.length ? `<details class="home-details"><summary>Largest holdings</summary>
+      ${holdings.slice(0, 10).map(p => `<div class="home-line"><span>${esc(p.category)} <span class="muted">· ${esc(p.subCategory || "Other")}${p.owner ? " · " + esc(p.owner) : ""}</span> ${foldBadge(p)}</span><span>${esc(fmtMoney(num(p.currentValue)))}</span></div>`).join("")}</details>` : "";
+    const worth = Math.max(0, totals.netWorth);
+    const owe = [{ label: "Net worth", value: worth, color: "var(--accent)" }, { label: "Liabilities", value: totals.liabilities, color: "var(--red)" }];
+    return homeCard(id, "Allocation", `<span>${esc(fmtMoney(total))} invested and property</span>${homeLink("portfolio", "Portfolio")}`,
+      `${slimBar(items, total, "Allocation by class")}<div class="legend">${legend}</div>
+       <div class="home-sub">What you own against what you owe</div>
+       ${slimBar(owe, worth + totals.liabilities, "Net worth and liabilities")}
+       <div class="legend"><span><i class="dot" style="background:var(--accent)"></i>Net worth <b>${esc(fmtMoney(totals.netWorth, true))}</b></span>
+         <span>Assets <b>${esc(fmtMoney(totals.assets, true))}</b></span>
+         <span><i class="dot" style="background:var(--red)"></i>Liabilities <b>${esc(fmtMoney(totals.liabilities, true))}</b></span></div>
+       ${detail}`);
+  }
+
+  if (id === "liquidity") {
+    const rows = DB.portfolio.filter(isCashBalance)
+      .sort((a, b) => num(b.currentValue) - num(a.currentValue));
+    const total = rows.reduce((s, p) => s + num(p.currentValue), 0);
+    const list = rows.map(p => `<div class="home-line"><span>${esc(p.category)}${p.owner ? ` <span class="muted">· ${esc(p.owner)}</span>` : ""} ${p.source === "fold" ? foldBadge(p) : `<span class="small muted">· ${esc(balanceDate(p))}</span>`}</span><span>${esc(fmtMoney(num(p.currentValue)))}</span></div>`).join("");
+    return homeCard(id, "Cash and bank", `<span title="Shown here only; left out of net worth and every total">${esc(fmtMoney(total))} · not counted elsewhere</span>${homeLink("portfolio", "Edit")}`,
+      (rows.length ? `<div class="home-scroll">${list}</div>` : homeEmpty("No bank, wallet or cash balances recorded yet.", "portfolio", "+ Add Balance")) + foldUpdateControl());
+  }
+
+  if (id === "performance") {
+    const pt = portfolioTotals(), gold = goldTotal(), gg = goldGain();
+    if (!pt.cur && !gold) return homeCard(id, "Investment performance", "", homeEmpty("No holdings recorded yet.", "portfolio", "+ Add Holding"));
+    const tile = (label, value, note = "", tone = "") => `<div class="home-stat"><span class="home-stat-label">${label}</span><b class="${hideValues ? "" : tone}">${esc(value)}</b><span class="small muted">${note}</span></div>`;
+    const gain = pt.cur - pt.inv;
+    return homeCard(id, "Investment performance", homeLink("portfolio", "Portfolio"), `<div class="home-tiles">
+      ${tile("Invested", fmtMoney(pt.inv, true))}${tile("Value", fmtMoney(pt.cur, true))}
+      ${tile("Gain", fmtMoney(gain, true), pt.inv && !hideValues ? esc(fmtPct(gain / pt.inv)) + " overall" : "", gain >= 0 ? "pos" : "neg")}
+      ${gold ? tile("Gold", fmtMoney(gold, true), esc(fmtNum(DB.gold.reduce((s, g) => s + num(g.grams), 0))) + " g" + (gg.inv > 0 && !hideValues ? ` · cost ${esc(fmtMoney(gg.inv, true))} · gain ${esc(fmtMoney(gg.gain, true))} (${esc(fmtPct(gg.gain / gg.inv))})` : "")) : ""}</div>`);
+  }
+
+  if (id === "loans") {
+    const loans = activeLoans();
+    const rows = loans.slice(0, 5).map(L => {
+      const st = loanState(L);
+      const pct = num(L.principal) ? st.paidPrincipal / num(L.principal) : 0;
+      return `<div class="home-goal-row"><div class="home-goal-top"><b>${esc(L.name)} ${foldBadge(L)}</b><span>${esc(fmtMoney(st.balance))} left · EMI ${esc(fmtMoney(st.emi))}</span></div>
+        <div class="home-goal-funding"><div class="home-goal-progress"><i style="width:${hideValues ? 0 : (pct * 100).toFixed(1)}%"></i></div>
+        <span>${hideValues ? "Progress hidden" : `${esc(fmtPct(pct))} repaid · ${st.paidMonths}/${st.sched.rows.length} months`}</span></div></div>`;
+    }).join("");
+    return homeCard(id, "Active loans", `<span>${loans.length} active · ${esc(fmtMoney(totals.liabilities))}</span>${homeLink("loans", "Loans")}`,
+      rows ? rows + (loans.length > 5 ? `<div class="small muted">+ ${loans.length - 5} more in Loans</div>` : "")
+        : `<div class="muted small">No active loans.</div>`);
   }
 
   if (id === "goalsProgress") {
-    const { goals, doneCount, openGoals, goalProgress, openTarget } = computeGoalsProgress(DB);
-    let body;
-    if (!goals.length) {
-      body = `<div class="home-empty-card"><div>No goals planned yet.</div>
-        <button class="btn small secondary" onclick="navigate('goals')">+ Add Goal</button></div>`;
-    } else {
-      const rows = goalProgress.slice(0, 5).map(({ goal: g, target, saved, hasSavings, funded }) => {
-        const fundingLabel = hideValues
-          ? "Funding hidden"
-          : (g.fulfilled ? "100% funded" : (hasSavings ? `${fmtPct(funded)} funded · ${fmtMoney(saved)} saved` : "No savings recorded"));
-        const progressWidth = hideValues ? 100 : Math.max(0, Math.min(100, (funded || 0) * 100));
-        return `<div class="home-goal-row">
-          <div class="home-goal-top"><b>${esc(g.name)}</b><span>${esc(fmtMoney(target))}</span></div>
-          <div class="home-goal-sub"><span>${esc(g.type || "Goal")}${num(g.loanAmount) ? " · loan-backed" : " · cash"}</span>
-            <span>${esc(g.estimatedDate ? "Target " + fmtDate(g.estimatedDate) : "No target date")}</span></div>
-          <div class="home-goal-funding ${hideValues ? "is-hidden" : (g.fulfilled ? "is-complete" : "")}">
-            <div class="home-goal-progress" aria-label="${esc(fundingLabel)}"><i style="width:${progressWidth.toFixed(1)}%"></i></div>
-            <span>${esc(fundingLabel)}</span>
-          </div>
-        </div>`;
-      }).join("");
-      const more = goalProgress.length > 5
-        ? `<div class="small muted">+ ${goalProgress.length - 5} more goal(s) in Goals</div>` : "";
-      body = `<div class="home-goal-summary"><span>${hideValues ? "Goal totals hidden" : `<b>${doneCount}</b> of <b>${goals.length}</b> fulfilled`}</span>
-          <span>${hideValues ? "•••• ahead" : (openGoals.length ? esc(fmtMoney(openTarget)) + " ahead" : "All fulfilled")}</span></div>
-        ${rows}
-        ${more}`;
+    const { goals, openGoals, goalProgress } = computeGoalsProgress(DB);
+    const planned = openGoals.reduce((s, g) => s + num(g.currentMarketValue || g.value), 0);
+    const open = goalProgress.filter(({ goal }) => !isGoalComplete(goal));
+    const done = goalProgress.filter(({ goal }) => isGoalComplete(goal));
+    const rows = open.slice(0, 5).map(({ goal: g, target, saved, hasSavings, funded }) => {
+      const label = hideValues ? "Funding hidden" : (hasSavings ? `${fmtPct(funded)} funded · ${fmtMoney(saved, true)} saved` : "No savings recorded");
+      const width = hideValues ? 0 : Math.max(0, Math.min(100, (funded || 0) * 100));
+      return `<div class="home-goal-row"><div class="home-goal-top"><b>${esc(g.name)} <span class="muted small">${esc(g.type || "")}</span></b><span>${esc(fmtMoney(target))}${g.estimatedDate ? " · " + esc(fmtDate(g.estimatedDate)) : ""}</span></div>
+        <div class="home-goal-funding"><div class="home-goal-progress"><i style="width:${width.toFixed(1)}%"></i></div><span>${esc(label)}</span></div></div>`;
+    }).join("");
+    const folded = done.length ? `<details class="home-details"><summary>Funded or fulfilled (${done.length})</summary>
+      ${done.map(({ goal: g, target }) => `<div class="home-line"><span>${esc(g.name)}</span><span>${esc(fmtMoney(target))}</span></div>`).join("")}</details>` : "";
+    return homeCard(id, "Goals",
+      `${openGoals.length ? `<span>${openGoals.length} open · ${esc(fmtMoney(planned, true))} planned</span>` : ""}${homeLink("goals", "Goals")}`,
+      !goals.length ? homeEmpty("No goals planned yet.", "goals", "+ Add Goal")
+        : (rows || `<div class="muted small">No open goals.</div>`) + (open.length > 5 ? `<div class="small muted">+ ${open.length - 5} more in Goals</div>` : "") + folded);
+  }
+
+  if (id === "insights") {
+    const cards = computeHomeInsights(DB, { formatMoney: value => fmtMoney(value), formatPct: value => fmtPct(value), hideValues });
+    return homeCard(id, "Insights", "", cards.length
+      ? `<div class="home-insights-grid">${cards.map(ins => `<article class="home-insight tone-${esc(ins.tone)}" data-insight="${esc(ins.id)}">
+          <span class="home-insight-icon" aria-hidden="true">${esc(ins.icon)}</span><p>${esc(ins.sentence)}</p></article>`).join("")}</div>`
+      : homeEmpty("Add income or expenses to unlock local insights.", "income", "+ Add Income"));
+  }
+
+  if (id === "income") {
+    const persons = (DB.income && DB.income.persons) || [];
+    const pay = persons.map(p => ({ label: p.name, years: (p.salaryYears || []).slice().sort((a, b) => a.year - b.year) }))
+      .filter(p => p.years.length);
+    if (!pay.length) return homeCard(id, "Income", "", homeEmpty("No income recorded yet.", "income", "+ Add Income"));
+    const now = homeColored(pay.map(p => ({ label: p.label, value: incomeTotalsForYear(p.years[p.years.length - 1]).inHand })));
+    const trends = hideValues ? "" : pay.filter(p => p.years.length > 1).map(p => {
+      const ctc = p.years.map(y => ({ netWorth: incomeTotalsForYear(y).yearlyCtc }));
+      const first = ctc[0].netWorth, last = ctc[ctc.length - 1].netWorth;
+      return `<div class="home-trend"><span class="small muted">${esc(p.label)} CTC ${p.years[0].year}–${p.years[p.years.length - 1].year}${first ? " · " + (last >= first ? "+" : "") + esc(fmtPct(last / first - 1)) : ""}</span>${netWorthSpark(ctc, p.label + " yearly pay")}</div>`;
+    }).join("");
+    return homeCard(id, "Income", `<span>In-hand by person</span>${homeLink("income", "Income")}`,
+      (hideValues ? `<div class="home-chart-private">Income chart hidden</div>` : barChart(now)) + trends);
+  }
+
+  if (id === "family") {
+    const byOwner = {};
+    countedHoldings(DB.portfolio).forEach(p => { const k = p.owner || "Family"; byOwner[k] = (byOwner[k] || 0) + Math.max(0, num(p.currentValue)); });
+    DB.gold.forEach(g => { const k = g.person || "Family"; byOwner[k] = (byOwner[k] || 0) + num(g.grams) * num(g.perGramValue); });
+    const items = homeColored(Object.entries(byOwner).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1])
+      .map(([label, value]) => ({ label, value })));
+    return homeCard(id, "Family", `<span>Who holds what</span>${homeLink("portfolio", "Portfolio")}`,
+      items.length ? donutChart(items, 140, { hideValues }) : homeEmpty("No holdings recorded yet.", "portfolio", "+ Add Holding"));
+  }
+
+  if (id === "live") {
+    const rows = DB.portfolio.filter(p => p.liveSync).sort((a, b) => num(b.currentValue) - num(a.currentValue));
+    const total = rows.reduce((s, p) => s + num(p.currentValue), 0);
+    const max = Math.max(...rows.map(p => num(p.currentValue)), 1);
+    return homeCard(id, "Live investments", `<span>${esc(fmtMoney(total))}</span>${homeLink("live", "Open")}`,
+      rows.length ? `<div class="home-scroll">${rows.map(p => `<div class="home-mini">
+          <div class="home-line"><span>${esc(p.category)} ${liveSyncBadge(p)}</span><span>${esc(fmtMoney(num(p.currentValue)))}</span></div>
+          <div class="home-goal-progress"><i style="width:${hideValues ? 0 : (num(p.currentValue) / max * 100).toFixed(1)}%"></i></div></div>`).join("")}</div>`
+        : homeEmpty("No synced broker holdings yet.", "live", "Open Live Investments"));
+  }
+
+  if (id === "cards") {
+    const active = DB.cards.filter(c => c.status !== "closed");
+    const byBank = {};
+    active.forEach(c => { const k = (c.bank || "").trim() || "Other"; byBank[k] = (byBank[k] || 0) + 1; });
+    const items = homeColored(Object.entries(byBank).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([label, value]) => ({ label, value })));
+    const fees = active.reduce((s, c) => s + num(c.fees), 0);
+    return homeCard(id, "Cards", `<span>${active.length} active · fees ${esc(fmtMoney(fees))}/yr</span>${homeLink("cards", "Cards")}`,
+      items.length ? barChart(items, { fmt: v => v + (v === 1 ? " card" : " cards") }) : homeEmpty("No cards recorded yet.", "cards", "+ Add Card"));
+  }
+
+  if (id === "lending") {
+    /* Each year stands alone on the Lending page (carry-forwards are typed by hand), so show the latest one. */
+    const people = DB.ledgers.map(p => {
+      const years = ledgerTotals(p.transactions).byYear;
+      const latest = years.find(y => y.year !== "—") || years[0];
+      return { name: p.person, net: latest ? latest.net : 0, year: latest ? latest.year : "" };
+    }).sort((a, b) => Math.abs(b.net) - Math.abs(a.net));
+    const receive = people.reduce((s, p) => s + Math.max(0, p.net), 0);
+    const owe = people.reduce((s, p) => s + Math.max(0, -p.net), 0);
+    const max = Math.max(...people.map(p => Math.abs(p.net)), 1);
+    return homeCard(id, "Lending", `<span>${esc(fmtMoney(receive))} to receive${owe ? " · " + esc(fmtMoney(owe)) + " to pay" : ""}</span>${homeLink("lending", "Lending")}`,
+      people.length ? people.slice(0, 5).map(p => `<div class="home-mini">
+          <div class="home-line"><span>${esc(p.name)} <span class="muted">· ${p.net > 0.5 ? "owes you" : p.net < -0.5 ? "you owe" : "settled"}${p.year ? " · " + esc(String(p.year)) : ""}</span></span><span>${esc(fmtMoney(Math.abs(p.net)))}</span></div>
+          <div class="home-goal-progress"><i style="width:${hideValues ? 0 : (Math.abs(p.net) / max * 100).toFixed(1)}%;background:${p.net < 0 ? "var(--red)" : "var(--green)"}"></i></div></div>`).join("")
+        : homeEmpty("Nothing lent or borrowed yet.", "lending", "+ Add Person"));
+  }
+
+  if (id === "documents") {
+    const docs = DB.documents || [];
+    const byType = {};
+    docs.forEach(d => { const k = d.type === "link" ? "Links" : d.type === "file" ? "Files" : "Notes"; byType[k] = (byType[k] || 0) + 1; });
+    const items = homeColored(Object.entries(byType).map(([label, value]) => ({ label, value })));
+    return homeCard(id, "Documents", `<span>${docs.length} stored</span>${homeLink("documents", "Documents")}`,
+      docs.length ? barChart(items, { fmt: v => String(v) }) + `<div>${docs.slice(-4).reverse().map(d => `<div class="home-line"><span>${esc(d.title || d.name || "Untitled")}</span></div>`).join("")}</div>`
+        : homeEmpty("No files or links stored yet.", "documents", "+ Add Document"));
+  }
+
+  if (id === "fire") {
+    const fire = FireModel.computeFirePlan(DB, DB.settings.fire);
+    let primary = "Add income and expenses", secondary = "Open the planner to complete the required inputs.", ring = "";
+    if (fire.ready) {
+      /* The same calculation as the FIRE page, so the two can never disagree. */
+      const inputs = { ...fire.effective };
+      if (!("targetAge" in fire.settings.plan) && !("targetAge" in fire.settings.edits)) delete inputs.targetAge;
+      const out = FirePlanModel.planner(inputs), r = out.report, age = Math.round(out.target.age);
+      primary = hideValues ? "Projection hidden" : out.fire ? `Free at ${Math.ceil(out.fire.age - 1e-6)}` : "Not reached by age 75";
+      secondary = hideValues ? "Target hidden" : `${fmtMoney(r.total)} needed to stop at ${age}, in today's money`;
+      if (!hideValues && r.total > 0) {
+        /* Held today, after loans: the FIRE page's "What is yours after loans". */
+        const p = out.inputs;
+        const held = p.investments + p.cash + num(inputs.epf) + num(inputs.nps) - p.loans.reduce((sum, loan) => sum + loan.balance, 0);
+        const share = Math.max(0, Math.min(1, held / r.total));
+        ring = gaugeArc(share, fmtPct(share), "held today, after loans", "var(--accent)");
+      }
     }
-    return `<section class="home-widget" data-widget="goalsProgress">
-      <div class="home-widget-head"><h2>Goals progress</h2>
-        <div class="home-widget-meta"><span class="chip ${hideValues ? "gray" : (openGoals.length ? "amber" : "green")}">${hideValues ? "Goals" : (openGoals.length ? openGoals.length + " open" : "All fulfilled")}</span>
-          <button class="home-link-btn" onclick="navigate('goals')">Goals →</button></div></div>
-      ${body}
-    </section>`;
+    return homeCard(id, "FIRE", homeLink("fire", "Planner"), `${ring}<div class="home-fire-value">${esc(primary)}</div><div class="muted small">${esc(secondary)}</div>`);
   }
   return "";
+}
+
+/* ---------- Fold snapshot ---------- */
+/* The app never calls Fold here: it only merges the snapshot file saved on this computer. */
+let foldSnapshot = null;
+
+function foldBadge(row) {
+  if (!row || row.source !== "fold") return "";
+  const asOf = rowDate(row);
+  return `<span class="chip synced">From Fold${asOf ? " · updated " + esc(fmtDate(asOf)) : ""}</span>`;
+}
+
+function foldUpdateControl() {
+  if (!foldSnapshot || !foldSnapshot.present) return "";
+  const age = foldSnapshot.ageDays;
+  const when = age <= 0 ? "today" : age === 1 ? "yesterday" : `${age} days ago`;
+  const help = "Loads the Fold snapshot saved on this computer. The app does not contact Fold itself: to get newer figures, ask Claude to refresh the Fold snapshot, then press this button.";
+  return `<div class="home-fold">
+    <button class="btn small secondary" title="${esc(help)}" onclick="updateFromFold(this)">Update from Fold</button>
+    <span class="small ${foldSnapshot.stale ? "home-stale" : "muted"}">Snapshot from ${esc(when)}${foldSnapshot.stale ? " — out of date" : ""}</span>
+    <span class="home-help" tabindex="0" title="${esc(help)}" aria-label="${esc(help)}">?</span></div>`;
+}
+
+async function updateFromFold(button) {
+  button.disabled = true;
+  try {
+    if (!await flushPendingSave()) throw new Error("Unsaved changes could not be written, so nothing was imported.");
+    const response = await fetch("/api/fold/import", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    const report = await response.json();
+    if (!response.ok) throw new Error(report.error || "The snapshot could not be imported.");
+    if (!report.changed) { toast("Already up to date with the snapshot."); button.disabled = false; return; }
+    location.reload();
+  } catch (error) { toast(error.message, true); button.disabled = false; }
+}
+
+async function loadFoldSnapshot() {
+  try {
+    const response = await fetch("/api/fold/snapshot", { cache: "no-store" });
+    if (!response.ok) return;
+    foldSnapshot = await response.json();
+    if (currentPage === "dashboard") render();
+  } catch (_) { /* the Fold add-on is optional */ }
 }
 
 function customizeHomeWidgets() {
@@ -973,7 +1143,9 @@ function customizeHomeWidgets() {
 PAGES.dashboard = () => {
   const totals = computeHomeTotals(DB);
   const widgets = normalizeHomeWidgets(DB.settings.homeWidgets).filter(w => w.visible);
-  const hasAnyData = totals.inHand > 0 || totals.outflow > 0 || totals.assets > 0 || totals.liabilities > 0 || DB.goals.length > 0;
+  const hasAnyData = totals.inHand > 0 || totals.outflow > 0 || totals.assets > 0 || totals.liabilities > 0
+    || ["goals", "portfolio", "gold", "cards", "documents", "lending", "monthlyInvestments", "expenses", "loans"]
+      .some(key => (DB[key] || []).length > 0);
 
   const emptyOnboarding = !hasAnyData ? `<div class="home-empty-card">
     <div>Start by adding your income, monthly expenses, or holdings — insights and charts update automatically.</div>
@@ -984,7 +1156,7 @@ PAGES.dashboard = () => {
     </div>
   </div>` : "";
 
-  const widgetsHTML = widgets.length
+  const widgetsHTML = !hasAnyData ? "" : widgets.length
     ? `<div class="home-dashboard-grid">${widgets.map(w => renderHomeWidget(w.id, totals)).join("")}</div>`
     : `<div class="home-empty-card"><div>All home widgets are hidden.</div>
         <button class="btn small secondary" onclick="customizeHomeWidgets()">Customize widgets</button></div>`;
@@ -1091,8 +1263,7 @@ function incomeEarnerHTML(p, pi) {
       <td><select class="inline-select" onchange="updComp(${pi},${yi},${ci},'scope',this.value)">
         <option value="gross"${c.scope !== "ctc" ? " selected" : ""}>Gross</option>
         <option value="ctc"${c.scope === "ctc" ? " selected" : ""}>CTC only</option></select></td>
-      <td class="num"><input class="inline-input" value="${num(c.amount)}"
-        onchange="updComp(${pi},${yi},${ci},'amount',this.value)"></td>
+      ${amountCell(num(c.amount), `updComp(${pi},${yi},${ci},'amount',this.value)`)}
       <td class="num muted">${fmtMoney(num(c.amount) * 12)}</td>
       <td style="width:30px"><button class="icon-btn danger" onclick="delComp(${pi},${yi},${ci})">✕</button></td>
     </tr>`).join("");
@@ -1101,15 +1272,14 @@ function incomeEarnerHTML(p, pi) {
     <tr>
       <td><input class="inline-input wide" list="dlDedComp" value="${esc(c.component)}"
         onchange="updDed(${pi},${yi},${ci},'component',this.value)"></td>
-      <td class="num"><input class="inline-input" value="${num(c.amount)}"
-        onchange="updDed(${pi},${yi},${ci},'amount',this.value)"></td>
+      ${amountCell(num(c.amount), `updDed(${pi},${yi},${ci},'amount',this.value)`)}
       <td class="num muted">${fmtMoney(num(c.amount) * 12)}</td>
       <td style="width:30px"><button class="icon-btn danger" onclick="delDed(${pi},${yi},${ci})">✕</button></td>
     </tr>`).join("");
 
   const varLabel = t.earnedPct !== null
-    ? `Earned: ${t.earnedPct}% (eligible: ${t.eligiblePct}%)`
-    : `Eligible: ${t.eligiblePct}%`;
+    ? `Earned: ${hideValues ? "•••" : t.earnedPct + "%"} (eligible: ${hideValues ? "•••" : t.eligiblePct + "%"})`
+    : `Eligible: ${hideValues ? "•••" : t.eligiblePct + "%"}`;
   const varBadge = t.earnedPct !== null && t.eligiblePct > 0 && t.earnedPct < t.eligiblePct
     ? ` <span class="chip amber">below target</span>` : t.earnedPct !== null && t.earnedPct > t.eligiblePct
     ? ` <span class="chip green">above target</span>` : "";
@@ -1163,12 +1333,12 @@ function incomeEarnerHTML(p, pi) {
       <h3 style="margin:16px 0 10px;font-size:14px">Variable Pay &amp; Bonus</h3>
       <div class="fld-row" style="gap:12px">
         <label class="fld"><span>Variable eligible (% of annual CTC)</span>
-          <input type="number" step="any" min="0" max="100" style="width:100%"
+          <input ${hiddenAttrs()} step="any" min="0" max="100" style="width:100%"
             value="${t.eligiblePct || ""}" placeholder="0"
             onchange="updVariable(${pi},${yi},'variablePctEligible',this.value)">
         </label>
         <label class="fld"><span>Variable earned (% of CTC — blank = use eligible)</span>
-          <input type="number" step="any" min="0" max="100" style="width:100%"
+          <input ${hiddenAttrs()} step="any" min="0" max="100" style="width:100%"
             value="${t.earnedPct !== null ? t.earnedPct : ""}" placeholder="same as eligible"
             onchange="updVariable(${pi},${yi},'variablePctEarned',this.value)">
         </label>
@@ -1177,7 +1347,7 @@ function incomeEarnerHTML(p, pi) {
         ${varLabel} × ${fmtMoney(t.yearlyCtcBase)}/yr = <b>${fmtMoney(t.variablePay)}</b>${varBadge}
       </div>
       <label class="fld"><span>One-time bonus (flat annual amount)</span>
-        <input type="number" step="any" min="0" style="max-width:220px"
+        <input ${hiddenAttrs()} step="any" min="0" style="max-width:220px"
           value="${t.oneTimeBonus || ""}" placeholder="0"
           onchange="updOneTimeBonus(${pi},${yi},this.value)">
       </label>
@@ -1207,8 +1377,25 @@ function addEarner() {
 function renameEarner(pi) {
   const p = DB.income.persons[pi];
   formModal("Rename earner", [{ name: "name", label: "Name", value: p.name, required: true }], v => {
+    renamePersonEverywhere(p.name, v.name);
     p.name = v.name; closeModal(); save(); render();
   });
+}
+function personRecordCount(name) {
+  const count = (rows, key) => (rows || []).filter(row => row && row[key] === name).length;
+  return count(DB.portfolio, "owner") + count(DB.cards, "owner") + count(DB.gold, "person")
+    + count(DB.expenses, "person") + count(DB.monthlyInvestments, "person") + count(DB.income.persons, "name");
+}
+/* The same person is named on holdings, cards, spending and settings; a rename follows them all. */
+function renamePersonEverywhere(from, to) {
+  if (!from || !to || from === to) return;
+  const move = (rows, key) => (rows || []).forEach(row => { if (row && row[key] === from) row[key] = to; });
+  move(DB.portfolio, "owner"); move(DB.cards, "owner"); move(DB.gold, "person");
+  move(DB.expenses, "person"); move(DB.monthlyInvestments, "person");
+  const s = DB.settings;
+  s.persons = [...new Set((s.persons || []).map(name => name === from ? to : name))];
+  if (s.personMeta && s.personMeta[from]) { s.personMeta[to] = s.personMeta[from]; delete s.personMeta[from]; }
+  if (s.fire && s.fire.excludeOwners) s.fire.excludeOwners = s.fire.excludeOwners.map(name => name === from ? to : name);
 }
 function delEarner(pi) {
   confirmModal(`Delete ${DB.income.persons[pi].name} and all their income data?`, () => {
@@ -1432,7 +1619,7 @@ function addSalaryYear(pi) {
   const existing = (p.salaryYears || []).map(y => y.year);
   const curYear = new Date().getFullYear();
   const nextYear = existing.length ? Math.max(...existing) + 1 : curYear;
-  formModal(`Add salary year — ${esc(p.name)}`, [
+  formModal(`Add salary year — ${p.name}`, [
     { name: "year", label: "Year", type: "number", value: nextYear, required: true, min: 2000 },
     { name: "copyFrom", label: "Copy from year (empty = start fresh)", type: "select",
       value: "", options: [["", "— Start fresh —"], ...(p.salaryYears || []).map(y => [String(y.year), String(y.year)])] },
@@ -1455,13 +1642,15 @@ function salaryGrowthChart(persons) {
   if (!multi.length) return "";
   const allYears = [...new Set(multi.flatMap(p => (p.salaryYears || []).map(y => y.year)))].sort((a, b) => a - b);
   if (allYears.length < 2) return "";
+  if (hideValues) return `<div class="panel"><h2>Salary Growth</h2><div class="empty">Hidden while values are hidden.</div></div>`;
   const series = multi.map((p, i) => {
     const map = {};
     (p.salaryYears || []).forEach(yr => { map[yr.year] = incomeTotalsForYear(yr).yearlyCtc; });
     return { name: p.name, color: PALETTE[i % PALETTE.length], map };
   });
   const maxVal = Math.max(...series.flatMap(s => Object.values(s.map)), 1);
-  const W = 560, H = 220, PL = 82, PR = 20, PT = 20, PB = 40;
+  const narrow = window.innerWidth < 760;
+  const W = narrow ? 440 : 1180, H = 260, PL = 82, PR = 20, PT = 20, PB = 40;
   const cW = W - PL - PR, cH = H - PT - PB;
   const xStep = allYears.length > 1 ? cW / (allYears.length - 1) : cW;
   const xOf = i => PL + i * xStep;
@@ -1479,7 +1668,7 @@ function salaryGrowthChart(persons) {
     const line = pts.length >= 2 ? `<polyline points="${pts.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")}"
       fill="none" stroke="${s.color}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>` : "";
     const dots = pts.map(p => `<g><circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="5" fill="${s.color}" stroke="var(--panel)" stroke-width="2"/>
-      <title>${s.name} ${fmtMoney(p.v)}/yr</title></g>`).join("");
+      <title>${esc(s.name)} ${fmtMoney(p.v)}/yr</title></g>`).join("");
     return line + dots;
   }).join("");
   const legend = series.map(s =>
@@ -1498,7 +1687,7 @@ function salaryGrowthChart(persons) {
   }).join("");
   return `<div class="panel"><h2>Salary Growth</h2>
     <div style="overflow-x:auto">
-      <svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:${W}px;display:block">
+      <svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" style="width:100%;height:auto;display:block;min-width:${narrow ? 0 : 560}px">
         ${grid}
         <line x1="${PL}" y1="${PT}" x2="${PL}" y2="${PT + cH}" stroke="var(--line)"/>
         ${xLabels}${seriesSVG}
@@ -1581,7 +1770,7 @@ PAGES.expenses = () => {
     else shared += amt;
   });
   const personItems = [...Object.entries(byPerson).map(([label, value]) => ({ label, value })),
-    ...(shared > 0 ? [{ label: "Household / Shared", value: shared, color: "#5b7a99" }] : [])]
+    ...(shared > 0 ? [{ label: "Household / Shared", value: shared, color: "var(--home-chart-8)" }] : [])]
     .sort((a, b) => b.value - a.value);
 
   const byLoc = {};
@@ -1595,10 +1784,10 @@ PAGES.expenses = () => {
   const hasLoc = locItems.length > 0;
 
   const allocSegs = [
-    { label: "Living expenses", value: total, color: "#d6493f" },
-    { label: "Loan EMIs", value: emiTotal, color: "#e6a323" },
-    { label: "Investments", value: invTotal, color: "#2456e6" },
-    { label: "Surplus", value: Math.max(0, surplus), color: "#12a06b" },
+    { label: "Living expenses", value: total, color: "var(--home-chart-4)" },
+    { label: "Loan EMIs", value: emiTotal, color: "var(--home-chart-3)" },
+    { label: "Investments", value: invTotal, color: "var(--home-chart-1)" },
+    { label: "Surplus", value: Math.max(0, surplus), color: "var(--home-chart-2)" },
   ];
   const allocTotal = Math.max(inHand, total + emiTotal + invTotal) || 1;
   const gaugeColor = savingsRate >= 0.2 ? "var(--green)" : savingsRate >= 0 ? "var(--amber)" : "var(--red)";
@@ -1620,14 +1809,14 @@ PAGES.expenses = () => {
     const visibleItems = items.filter(([entry]) => expenseMatchesQuery(entry, g, expenseSearchQuery));
     const paged = pagedRows(`external-help:${g}`, visibleItems, ([e, i]) => `
         <tr><td>${esc(e.category)}</td>${dim !== "none" ? `<td class="muted">${esc((dim === "location" ? e.location : e.person) || "—")}</td>` : ""}
-        <td class="num"><input class="inline-input" value="${num(e.amount)}" onchange="updExpense(${i},this.value)"></td>
+        ${amountCell(num(e.amount), `updExpense(${i},this.value)`)}
         <td><button class="icon-btn" title="Edit" onclick="editExpense(${i})">✎</button>
             <button class="icon-btn danger" title="Delete" onclick="delExpense(${i})">✕</button></td></tr>`);
     return `<div class="help-source"><h3>${esc(g)} <span class="chip green">${fmtMoney(items.reduce((s, [e]) => s + Math.max(0, num(e.amount)), 0))}</span>
       <span class="small muted">${visibleItems.length} of ${items.length} entries</span>
       <span style="margin-left:auto;display:flex;gap:6px;align-items:center">
-        <button class="btn small ghost" title="Section settings" onclick="editExpenseSection('${esc(g)}')">⚙</button>
-        <button class="btn small secondary" onclick="addExpense('${esc(g)}')">+ Add</button></span></h3>
+        <button class="btn small ghost" title="Section settings" onclick="editExpenseSection(${jsArg(g)})">⚙</button>
+        <button class="btn small secondary" onclick="addExpense(${jsArg(g)})">+ Add</button></span></h3>
       <div class="table-wrap"><table><thead><tr><th>Category</th>${dim !== "none" ? `<th>${DIM_LABEL[dim]}</th>` : ""}<th class="num">Potential Help</th><th></th></tr></thead>
       <tbody>${paged.html || `<tr><td colspan="${colspan}" class="muted">${items.length ? `No entries match “${esc(expenseSearchQuery)}”. <button class="btn ghost small" onclick="setExpenseSearch('')">Clear search</button>` : "No help entries yet — click + Add."}</td></tr>`}</tbody></table></div>${paged.footer}
     </div>`;
@@ -1678,15 +1867,15 @@ PAGES.expenses = () => {
       const visibleItems = items.filter(([entry]) => expenseMatchesQuery(entry, g, expenseSearchQuery));
       const paged = pagedRows(`expenses:${g}`, visibleItems, ([e, i]) => `
           <tr><td>${esc(e.category)}</td>${dim !== "none" ? `<td class="muted">${esc((dim === "location" ? e.location : e.person) || "—")}</td>` : ""}
-          <td class="num"><input class="inline-input" value="${num(e.amount)}" onchange="updExpense(${i},this.value)"></td>
+          ${amountCell(num(e.amount), `updExpense(${i},this.value)`)}
           <td><button class="icon-btn" title="Edit" onclick="editExpense(${i})">✎</button>
               <button class="icon-btn danger" title="Delete" onclick="delExpense(${i})">✕</button></td></tr>`);
       return `<div class="panel"><h2>${esc(g)} <span class="chip">${fmtMoney(sub)}</span>
         <span class="small muted">${visibleItems.length} of ${items.length} entries</span>
         <span style="margin-left:auto;display:flex;gap:6px;align-items:center">
           <span class="chip gray" title="What each entry tracks besides category">${dim === "none" ? "category only" : "by " + dim}</span>
-          <button class="btn small ghost" title="Section settings" onclick="editExpenseSection('${esc(g)}')">⚙</button>
-          <button class="btn small secondary" onclick="addExpense('${esc(g)}')">+ Add</button></span></h2>
+          <button class="btn small ghost" title="Section settings" onclick="editExpenseSection(${jsArg(g)})">⚙</button>
+          <button class="btn small secondary" onclick="addExpense(${jsArg(g)})">+ Add</button></span></h2>
       <div class="table-wrap"><table>
         <thead><tr><th>Category</th>${dim !== "none" ? `<th>${DIM_LABEL[dim]}</th>` : ""}<th class="num">Monthly Cost</th><th style="width:70px"></th></tr></thead>
         <tbody>${paged.html || `<tr><td colspan="${colspan}" class="muted">${items.length ? `No entries match “${esc(expenseSearchQuery)}”. <button class="btn ghost small" onclick="setExpenseSearch('')">Clear search</button>` : "No entries yet — click + Add."}</td></tr>`}
@@ -1707,7 +1896,7 @@ function addExpenseSection(g) {
   ], v => {
     const name = g || v.name;
     addPred("expenseGroups", name);
-    const kind = v.kind === "externalHelp" || isExternalHelpGroup(name) ? "externalHelp" : "expense";
+    const kind = v.kind === "externalHelp" || (!g && isExternalHelpGroup(name)) ? "externalHelp" : "expense";
     meta[name] = Object.assign(meta[name] || {}, { dim: v.dim, kind, created: true });
     closeModal(); save(); render();
   });
@@ -1796,7 +1985,7 @@ PAGES.investments = () => {
   const paged = pagedRows("minv", DB.monthlyInvestments.map((iv, i) => [iv, i]), ([iv, i]) => `
       <tr><td>${esc(iv.category)}</td><td>${esc(iv.person || "—")}</td>
       <td><span class="chip ${iv.deductedFrom === "CTC" ? "amber" : iv.deductedFrom === "GROSS" ? "gray" : "green"}">${esc(iv.deductedFrom || "IN HAND")}</span></td>
-      <td class="num"><input class="inline-input" value="${num(iv.amount)}" onchange="updInvestment(${i},this.value)"></td>
+      ${amountCell(num(iv.amount), `updInvestment(${i},this.value)`)}
       <td><button class="icon-btn" onclick="editInvestment(${i})">✎</button>
           <button class="icon-btn danger" onclick="delInvestment(${i})">✕</button></td></tr>`);
   return pageHead("Monthly Investments / Savings",
@@ -1861,12 +2050,13 @@ PAGES.portfolio = () => {
 
   /* ---- aggregate by asset class (invested vs current), gold = its own class ---- */
   const invByClass = {}, curByClass = {};
-  DB.portfolio.forEach(p => {
+  countedHoldings(DB.portfolio).forEach(p => {
     const k = p.subCategory || "Other";
     invByClass[k] = (invByClass[k] || 0) + num(p.invested);
     curByClass[k] = (curByClass[k] || 0) + num(p.currentValue);
   });
   if (gold > 0) curByClass["Physical Gold"] = (curByClass["Physical Gold"] || 0) + gold;
+  const pricedGold = gg.cur;
   if (gg.inv > 0) invByClass["Physical Gold"] = (invByClass["Physical Gold"] || 0) + gg.inv;
 
   const classes = [...new Set([...Object.keys(invByClass), ...Object.keys(curByClass)])];
@@ -1876,7 +2066,8 @@ PAGES.portfolio = () => {
     .filter(x => x.value > 0).sort((a, b) => b.value - a.value);
   const currentItems = classes.map(c => ({ label: c, value: curByClass[c] || 0, color: classColor[c] }))
     .filter(x => x.value > 0).sort((a, b) => b.value - a.value);
-  const classCompare = classes.map(c => ({ label: c, a: invByClass[c] || 0, b: curByClass[c] || 0 }))
+  const classCompare = classes.map(c => ({ label: c, a: invByClass[c] || 0,
+    b: (curByClass[c] || 0) - (c === "Physical Gold" ? gold - pricedGold : 0) }))
     .filter(x => x.a || x.b).sort((a, b) => b.b - a.b);
 
   /* ---- gold split by person (share of value) ---- */
@@ -1886,8 +2077,8 @@ PAGES.portfolio = () => {
     .map(([label, value], ix) => ({ label, value, color: PALETTE[(ix + 2) % PALETTE.length] }));
 
   /* ---- combined performance ---- */
-  const totInv = pt.inv + gg.inv, totCur = pt.cur + gold, totGain = totCur - totInv;
-  const holdingGains = DB.portfolio.map(p => ({ label: p.category, value: num(p.currentValue) - num(p.invested) }))
+  const totInv = pt.inv + gg.inv, totCur = pt.cur + gold, totGain = pt.cur - pt.inv + gg.gain;
+  const holdingGains = countedHoldings(DB.portfolio).map(p => ({ label: p.category, value: num(p.currentValue) - num(p.invested) }))
     .filter(x => x.value !== 0).sort((a, b) => b.value - a.value);
 
   const goldPaged = pagedRows("gold", DB.gold.map((g, i) => [g, i]), ([g, i]) => {
@@ -1937,8 +2128,8 @@ PAGES.portfolio = () => {
 
   owners.map(o => {
     const items = DB.portfolio.map((p, i) => [p, i]).filter(([p]) => (p.owner || "Family") === o);
-    const cur = items.reduce((s, [p]) => s + num(p.currentValue), 0);
-    const inv = items.reduce((s, [p]) => s + num(p.invested), 0);
+    const cur = items.reduce((s, [p]) => s + (isCashBalance(p) ? 0 : num(p.currentValue)), 0);
+    const inv = items.reduce((s, [p]) => s + (isCashBalance(p) ? 0 : num(p.invested)), 0);
     const birthYear = personBirthYear(o);
     const paged = pagedRows(`portfolio:${o}`, items, ([p, i]) => {
       const roi = num(p.invested) ? (num(p.currentValue) - num(p.invested)) / num(p.invested) : 0;
@@ -1958,8 +2149,9 @@ PAGES.portfolio = () => {
               <button class="icon-btn danger" onclick="delHolding(${i})">✕</button></td>`;
       const dupChip = dupIds.has(p.id)
         ? ` <span class="chip amber" title="Nearly the same value as a synced account — see the note at the top of this page">possible duplicate</span>` : "";
-      const foldChip = p.source === "fold" ? ` <span class="chip gray">from Fold</span>` : "";
-      return `<tr><td><b>${esc(p.category)}</b>${foldChip}${dupChip}${p.notes ? `<div class="small muted">${esc(p.notes)}</div>` : ""}</td>
+      const foldChip = (p.source === "fold" ? " " + foldBadge(p) : "")
+        + (isCashBalance(p) ? ` <span class="chip gray" title="Bank, wallet and cash balances are shown but left out of totals">not counted${p.source === "fold" ? "" : " · " + esc(balanceDate(p))}</span>` : "");
+      return `<tr><td><b>${esc(p.category)}</b>${foldChip}${dupChip}${p.notes && !(p.source === "fold" && String(p.notes).startsWith("From Fold, as of")) ? `<div class="small muted">${esc(p.notes)}</div>` : ""}</td>
           <td><span class="chip gray">${esc(p.subCategory || "—")}</span></td>
           ${invCell}
           ${curCell}
@@ -1985,7 +2177,7 @@ PAGES.portfolio = () => {
     </h2>
     ${DB.gold.length ? `<div class="filter-bar" style="margin-bottom:14px;align-items:center">
       <span class="small muted">Current rate — applies to all entries:</span>
-      <input id="goldRate" type="number" step="any" placeholder="₹ / gram" style="max-width:150px"
+      <input id="goldRate" ${hiddenAttrs()} step="any" placeholder="₹ / gram" style="max-width:150px"
         value="${(() => { const v = [...new Set(DB.gold.map(g => num(g.perGramValue)))]; return v.length === 1 && v[0] ? v[0] : ""; })()}">
       <button class="btn small secondary" onclick="setGoldRateFromInput()">Apply to all</button>
       <button class="btn small" id="goldFetchBtn" onclick="fetchGoldPrice()">⟳ Auto-fetch (24K)</button>
@@ -2011,15 +2203,9 @@ PAGES.portfolio = () => {
       <div class="kpi"><div class="label">Gold Gain</div><div class="value ${gg.gain >= 0 ? "pos" : "neg"}">${gg.inv ? fmtMoney(gg.gain) : "–"}</div>
         <div class="delta muted">${gg.inv ? fmtPct(gg.gain / gg.inv) + " on priced gold" : "no buy price set"}</div></div>
     </div>
-    <div class="grid two-col">
-      <div>
-        <h3 style="font-size:14px;margin-bottom:10px">Invested vs Current by Asset Class</h3>
-        ${compareBars(classCompare, "Invested", "Current value")}
-      </div>
-      <div>
-        <h3 style="font-size:14px;margin-bottom:10px">Gain / Loss by Holding</h3>
-        ${signedBars(holdingGains)}
-      </div>
+    <div>
+      <h3 style="font-size:14px;margin-bottom:10px">Gain / Loss by Holding</h3>
+      ${signedBars(holdingGains)}
     </div>
   </div>`;
 };
@@ -2029,7 +2215,7 @@ function holdingFields(p) {
     { name: "category", label: "Asset name", type: "combo", listKey: "assetNames", value: p.category || "", required: true },
     { type: "row", fields: [
       { name: "subCategory", label: "Asset class", type: "combo", listKey: "assetClasses", value: p.subCategory || "Equity" },
-      { name: "owner", label: "Owner", type: "select", value: p.owner || "", options: ["", ...DB.settings.persons, "Family"] }]},
+      { name: "owner", label: "Owner", type: "select", value: p.owner || "", options: [...new Set(["", ...DB.settings.persons, "Family", p.owner || ""])] }]},
     { type: "row", fields: [
       { name: "invested", label: "Amount invested", type: "number", step: "any", value: p.invested ?? "", required: true },
       { name: "currentValue", label: "Current value", type: "number", step: "any", value: p.currentValue ?? "", required: true }]},
@@ -2041,7 +2227,7 @@ function holdingFields(p) {
 }
 function addHolding() {
   formModal("Add holding", holdingFields(), v => {
-    DB.portfolio.push({ id: uid(), category: v.category, subCategory: v.subCategory, owner: v.owner,
+    DB.portfolio.push({ id: uid(), updatedOn: todayStamp(), category: v.category, subCategory: v.subCategory, owner: v.owner,
       invested: num(v.invested), currentValue: num(v.currentValue), maturityAge: num(v.maturityAge) || null,
       maturityMonths: num(v.maturityMonths), notes: v.notes });
     closeModal(); save(); render();
@@ -2049,13 +2235,14 @@ function addHolding() {
 }
 function editHolding(i) {
   formModal("Edit holding", holdingFields(DB.portfolio[i]), v => {
-    Object.assign(DB.portfolio[i], { category: v.category, subCategory: v.subCategory, owner: v.owner,
+    Object.assign(DB.portfolio[i], { updatedOn: todayStamp(), category: v.category, subCategory: v.subCategory, owner: v.owner,
       invested: num(v.invested), currentValue: num(v.currentValue), maturityAge: num(v.maturityAge) || null,
       maturityMonths: num(v.maturityMonths), notes: v.notes });
     closeModal(); save(); render();
   });
 }
-function updHolding(i, f, val) { DB.portfolio[i][f] = num(val); save(); render(); }
+const todayStamp = () => new Date().toLocaleDateString("en-CA");
+function updHolding(i, f, val) { DB.portfolio[i][f] = num(val); DB.portfolio[i].updatedOn = todayStamp(); save(); render(); }
 function delHolding(i) {
   confirmModal(`Delete "${DB.portfolio[i].category}" (${DB.portfolio[i].owner || "Family"})?`, () => { DB.portfolio.splice(i, 1); save(); render(); });
 }
@@ -2155,21 +2342,21 @@ function loanCardHTML(L, i) {
       <div><span>EMIs Paid</span><b>${st.paidMonths}</b></div>
       <div><span>Months Left</span><b>${st.remMonths} / ${st.sched.rows.length}</b></div>
     </div>
-    <div class="progress"><i style="width:${(pct * 100).toFixed(1)}%"></i></div>
+    <div class="progress"><i style="width:${hideValues ? 0 : (pct * 100).toFixed(1)}%"></i></div>
     <div class="small muted mt" style="margin-top:6px">${fmtPct(pct)} of principal repaid · interest paid so far ${fmtMoney(st.paidInterest)}</div>
     ${(L.prepayments || []).length ? `<div class="small muted mt" style="margin-top:4px">
       Prepayments: ${(L.prepayments || []).map(p => `${fmtMoney(num(p.amount))} @ month ${p.month} (${p.adjustMode === "emi" ? "EMI adjusted" : "tenure shortened"})`).join(", ")}
     </div>` : ""}
     <div class="mt" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-      ${docs.map(d => `<a class="chip" href="${d.type === "file" ? "/files/" + encodeURIComponent(d.ref) : esc(d.ref)}" target="_blank" title="${esc(d.title)}">📎 ${esc(d.title)}</a>`).join("")}
-      <button class="btn small ghost" onclick="attachDocToLoan('${L.id}')">+ Attach file / link</button>
+      ${docs.map(d => `<a class="chip" href="${d.type === "file" ? "/files/" + encodeURIComponent(d.ref) : safeHref(d.ref)}" target="_blank" title="${esc(d.title)}">📎 ${esc(d.title)}</a>`).join("")}
+      <button class="btn small ghost" onclick="attachDocToLoan(${jsArg(L.id)})">+ Attach file / link</button>
     </div></div>`;
 }
 function recordPrepayment(i) {
   const L = DB.loans[i];
   const st = loanState(L);
   const curMonth = st.paidMonths;
-  formModal(`Record Prepayment — ${esc(L.name)}`, [
+  formModal(`Record Prepayment — ${L.name}`, [
     { name: "amount", label: "Prepayment amount (lump sum)", type: "number", step: "any", required: true,
       placeholder: "e.g. 100000" },
     { name: "month", label: `At end of which EMI month (current: ~${curMonth})`,
@@ -2268,8 +2455,8 @@ function showAmort(i, extraMonthly) {
   if (!amortKeepLimit) amortLimit = AMORT_PAGE;
   amortKeepLimit = false;
   const st = loanState(L);
-  const base = amortSchedule(num(L.principal), num(L.annualRate), num(L.tenureMonths), st.emi || null, 0, L.prepayments);
-  const what = extraMonthly ? amortSchedule(num(L.principal), num(L.annualRate), num(L.tenureMonths), st.emi || null, extraMonthly, L.prepayments) : base;
+  const base = amortSchedule(num(L.principal), num(L.annualRate), num(L.tenureMonths), st.baseEMI || null, 0, L.prepayments);
+  const what = extraMonthly ? amortSchedule(num(L.principal), num(L.annualRate), num(L.tenureMonths), st.baseEMI || null, extraMonthly, L.prepayments) : base;
   const saved = base.totalInterest - what.totalInterest;
   const shownRows = what.rows.slice(0, amortLimit);
   const rest = what.rows.length - shownRows.length;
@@ -2312,7 +2499,7 @@ function amortMore(i) {
 function exportAmortCSV(i, extraMonthly) {
   const L = DB.loans[i];
   const st = loanState(L);
-  const s = amortSchedule(num(L.principal), num(L.annualRate), num(L.tenureMonths), st.emi || null, extraMonthly || 0, L.prepayments);
+  const s = amortSchedule(num(L.principal), num(L.annualRate), num(L.tenureMonths), st.baseEMI || null, extraMonthly || 0, L.prepayments);
   let csv = "Month,Payment,Principal,Interest,Balance\n" +
     s.rows.map(r => [r.m, r.emi.toFixed(2), r.principal.toFixed(2), r.interest.toFixed(2), r.balance.toFixed(2)].join(",")).join("\n");
   const a = document.createElement("a");
@@ -2360,7 +2547,7 @@ function pagedRows(key, rows, renderRow) {
   return {
     html: shown.map(renderRow).join(""),
     footer: rest > 0
-      ? `<div class="load-more"><button class="btn ghost" onclick="loadMore('${key}')">Show ${Math.min(rest, PAGE_SIZE)} more · ${rest} remaining</button></div>`
+      ? `<div class="load-more"><button class="btn ghost" onclick="loadMore(${jsArg(key)})">Show ${Math.min(rest, PAGE_SIZE)} more · ${rest} remaining</button></div>`
       : "",
   };
 }
@@ -2387,7 +2574,7 @@ PAGES.lending = () => {
   const tabs = DB.ledgers.map(p => {
     const pt = ledgerTotals(p.transactions);
     const nzYears = pt.byYear.filter(y => Math.abs(y.net) > 0.5).length;
-    return `<button class="ltab${p.id === L.id ? " active" : ""}" onclick="selectLedger('${p.id}')">
+    return `<button class="ltab${p.id === L.id ? " active" : ""}" onclick="selectLedger(${jsArg(p.id)})">
       ${esc(p.person)} <span class="small muted">${p.transactions.length} txns${nzYears ? ` · ${nzYears} active yr${nzYears > 1 ? "s" : ""}` : ""}</span></button>`;
   }).join("");
   const rowsByYear = {};
@@ -2402,7 +2589,7 @@ PAGES.lending = () => {
     const yt = ledgerTotals(rowsByYear[y].map(([tx]) => tx));
     const nz = Math.abs(yt.net) > 0.5;
     const scls = !nz ? " zero" : yt.net > 0 ? " pos" : " neg";
-    return `<button class="ltab year${scls}${y === activeYear ? " active" : ""}" onclick="selectLedgerYear('${y}')">
+    return `<button class="ltab year${scls}${y === activeYear ? " active" : ""}" onclick="selectLedgerYear(${jsArg(y)})">
       ${y} <span class="small muted">${nz ? ledgerSigned(yt.net) : "settled"} · ${yt.count}</span></button>`;
   }).join("");
   let yearView = "";
@@ -2422,14 +2609,14 @@ PAGES.lending = () => {
         <td><span class="chip ${tx.type === "credit" ? "green" : "amber"}">${tx.type === "credit" ? "credit" : "debit"}</span></td>
         <td>${esc(tx.instrument || "—")}${tx.notes ? `<div class="small muted">${esc(tx.notes)}</div>` : ""}</td>
         <td class="num">${fmtMoney(num(tx.amount))}</td>
-        <td class="num">${cb ? fmtMoney(cb) + (tx.cashbackMode === "percent" ? ` <span class="small muted">(${fmtNum(num(tx.cashback))}%)</span>` : "") : "–"}</td>
+        <td class="num">${cb ? fmtMoney(cb) + (tx.cashbackMode === "percent" ? ` <span class="small muted">(${hideValues ? "•••" : fmtNum(num(tx.cashback)) + "%"})</span>` : "") : "–"}</td>
         <td class="num">${num(tx.extraCharges) ? fmtMoney(num(tx.extraCharges)) : "–"}</td>
         <td class="num">${tx.cancelled
           ? `<span class="chip gray">void</span>${num(tx.extraCharges) ? " " + ledgerSigned(net) + '<div class="small muted">fee</div>' : ""}`
           : ledgerSigned(net)}</td>
         <td class="row-actions">
-          <button class="icon-btn" title="Edit" onclick="editLedgerTx('${L.id}',${i})">✎</button>
-          <button class="icon-btn danger" title="Delete" onclick="delLedgerTx('${L.id}',${i})">✕</button>
+          <button class="icon-btn" title="Edit" onclick="editLedgerTx(${jsArg(L.id)},${i})">✎</button>
+          <button class="icon-btn danger" title="Delete" onclick="delLedgerTx(${jsArg(L.id)},${i})">✕</button>
         </td></tr>`;
     });
     yearView = `<div class="section-title" style="margin-top:6px">Balance by year — ${esc(L.person)}
@@ -2444,9 +2631,9 @@ PAGES.lending = () => {
     <div class="ltabs">${tabs}</div>
     <div class="page-note">ⓘ&nbsp;<div><b>debit</b> = you paid on their behalf (they owe you) · <b>credit</b> = a repayment · <b>cancelled</b> voids the row · cashback (flat or %) reduces what they owe. Balances are shown <b>per year</b> — not summed into one running total, since carry-forwards are entered by hand — and are standalone, not part of your net worth.</div></div>
     <div class="head-actions" style="margin:10px 0 4px">
-      <button class="btn" onclick="addLedgerTx('${L.id}')">+ Add Transaction</button>
-      <button class="btn ghost" onclick="renameLedgerPerson('${L.id}')">Rename</button>
-      <button class="btn ghost danger" onclick="delLedgerPerson('${L.id}')">Delete person</button>
+      <button class="btn" onclick="addLedgerTx(${jsArg(L.id)})">+ Add Transaction</button>
+      <button class="btn ghost" onclick="renameLedgerPerson(${jsArg(L.id)})">Rename</button>
+      <button class="btn ghost danger" onclick="delLedgerPerson(${jsArg(L.id)})">Delete person</button>
     </div>
     ${L.transactions.length ? yearView : '<div class="empty">No transactions yet for ' + esc(L.person) + '.</div>'}`;
 };
@@ -2500,7 +2687,7 @@ function ledgerTxVals(v) {
 }
 function addLedgerTx(id) {
   const L = ledgerById(id); if (!L) return;
-  formModal(`Add transaction — ${esc(L.person)}`, ledgerTxFields(), v => {
+  formModal(`Add transaction — ${L.person}`, ledgerTxFields(), v => {
     L.transactions.push({ id: uid(), ...ledgerTxVals(v) });
     addPred("ledgerInstruments", v.instrument);
     closeModal(); save(); render();
@@ -2508,7 +2695,7 @@ function addLedgerTx(id) {
 }
 function editLedgerTx(id, i) {
   const L = ledgerById(id); if (!L) return;
-  formModal(`Edit transaction — ${esc(L.person)}`, ledgerTxFields(L.transactions[i]), v => {
+  formModal(`Edit transaction — ${L.person}`, ledgerTxFields(L.transactions[i]), v => {
     Object.assign(L.transactions[i], ledgerTxVals(v));
     addPred("ledgerInstruments", v.instrument);
     closeModal(); save(); render();
@@ -2523,9 +2710,9 @@ function delLedgerTx(id, i) {
 }
 
 PAGES.goals = () => {
-  const open = DB.goals.map((g, i) => [g, i]).filter(([g]) => !g.fulfilled);
-  const done = DB.goals.map((g, i) => [g, i]).filter(([g]) => g.fulfilled);
-  const totOpen = open.reduce((s, [g]) => s + num(g.value), 0);
+  const open = DB.goals.map((g, i) => [g, i]).filter(([g]) => !isGoalComplete(g));
+  const done = DB.goals.map((g, i) => [g, i]).filter(([g]) => isGoalComplete(g));
+  const totOpen = open.reduce((s, [g]) => s + num(g.currentMarketValue || g.value), 0);
   const row = ([g, i]) => {
     const emi = num(g.emi) || (num(g.loanAmount) && num(g.tenureMonths) ? calcEMI(num(g.loanAmount), num(g.interest), num(g.tenureMonths)) : 0);
     const funding = goalFunding(g);
@@ -2543,7 +2730,7 @@ PAGES.goals = () => {
       <td class="num">${emi ? fmtMoney(emi) : "—"}</td>
       <td>${fmtDate(g.estimatedDate)}
         ${g.lastPriceFetch ? `<div class="small muted">price as of ${fmtDate(g.lastPriceFetch)}</div>` : ""}</td>
-      <td><span class="chip ${g.fulfilled ? "green" : "amber"}">${g.fulfilled ? "Fulfilled" : "Planned"}</span></td>
+      <td><span class="chip ${isGoalComplete(g) ? "green" : "amber"}">${g.fulfilled ? "Fulfilled" : isGoalComplete(g) ? "Funded" : "Planned"}</span></td>
       <td style="white-space:nowrap">
         <button class="icon-btn" title="Toggle fulfilled" onclick="toggleGoal(${i})">${g.fulfilled ? "↩" : "✓"}</button>
         ${!g.fulfilled && num(g.loanAmount) ? `<button class="icon-btn" title="Convert to loan" onclick="goalToLoan(${i})">⇒</button>` : ""}
@@ -2561,7 +2748,7 @@ PAGES.goals = () => {
     `<button class="btn" onclick="addGoal()">+ Add Goal</button>`) +
     `<div class="page-note">ⓘ&nbsp;<div>Plan future purchases with down-payment / loan / EMI. The <b>⟳</b> button fetches today's market price via AI (when a Gemini key is set); otherwise the value you entered is kept. <b>⇒</b> turns a goal into a live loan.</div></div>` +
     `<div class="panel"><h2>Planned</h2>${open.length ? tbl(open, "goals:open") : '<div class="empty">Nothing planned.</div>'}</div>` +
-    (done.length ? `<div class="panel"><h2>Fulfilled</h2>${tbl(done, "goals:done")}</div>` : "");
+    (done.length ? `<div class="panel"><h2>Funded or fulfilled</h2>${tbl(done, "goals:done")}</div>` : "");
 };
 function goalFields(g) {
   g = g || {};
@@ -2676,7 +2863,7 @@ PAGES.cards = () => {
         <div class="small" style="opacity:.85">${esc((c.bank || "").trim() || NO_BANK)} · ${esc(c.type || "")}${c.variant ? " · " + esc(c.variant) : ""}${c.variantSubType ? " " + esc(c.variantSubType) : ""}</div>
       </div></div>
       <div class="pc-actions">
-        <button class="icon-btn" title="${r ? "Hide" : "Reveal"} details" onclick="toggleReveal('${c.id}')">${r ? "🙈" : "👁"}</button>
+        <button class="icon-btn" title="${r ? "Hide" : "Reveal"} details" onclick="toggleReveal(${jsArg(c.id)})">${r ? "🙈" : "👁"}</button>
         <button class="icon-btn" title="Copy number" onclick="copyCardNum(${i})">⧉</button>
         <button class="icon-btn" title="Edit" onclick="editCard(${i})">✎</button>
         <button class="icon-btn" title="${c.status === "closed" ? "Reactivate" : "Deactivate"}" onclick="toggleCardStatus(${i})">${c.status === "closed" ? "↺" : "⊘"}</button>
@@ -2725,7 +2912,7 @@ function cardFields(c) {
     { name: "name", label: "Card name (e.g. HDFC Regalia Gold)", value: c.name || "", required: true },
     { type: "row", fields: [
       { name: "bank", label: "Bank (leave empty if not applicable)", type: "combo", listKey: "banks", value: c.bank || "", allowEmpty: true },
-      { name: "owner", label: "Owner", type: "select", value: c.owner || "", options: ["", ...DB.settings.persons] }]},
+      { name: "owner", label: "Owner", type: "select", value: c.owner || "", options: [...new Set(["", ...DB.settings.persons, c.owner || ""])] }]},
     { type: "row", fields: [
       { name: "type", label: "Type", type: "combo", listKey: "cardTypes", value: c.type || "Credit" },
       { name: "variant", label: "Network", type: "combo", listKey: "networks", value: c.variant || "", allowEmpty: true }]},
@@ -2803,13 +2990,13 @@ async function refreshDocList() {
     return `<div class="doc-row"><div class="doc-ico">📄</div>
       <div class="doc-main"><a href="/files/${encodeURIComponent(f.name)}" target="_blank">${esc(f.name)}</a>
       <div class="doc-sub">${(f.size / 1024).toFixed(1)} KB · ${fmtDate(f.modified)}${meta && meta.linkedId ? " · " + esc(docLinkedLabel(meta)) : ""}</div></div>
-      <button class="icon-btn danger" title="Delete file" onclick="deleteServerFile('${esc(f.name)}')">✕</button></div>`;
+      <button class="icon-btn danger" title="Delete file" onclick="deleteServerFile(${jsArg(f.name)})">✕</button></div>`;
   });
   const linksPaged = pagedRows("docs:links", DB.documents.filter(d => d.type === "link"), d => `
     <div class="doc-row"><div class="doc-ico">🔗</div>
-      <div class="doc-main"><a href="${esc(d.ref)}" target="_blank" rel="noopener">${esc(d.title || d.ref)}</a>
+      <div class="doc-main"><a href="${safeHref(d.ref)}" target="_blank" rel="noopener">${esc(d.title || d.ref)}</a>
       <div class="doc-sub">${esc(d.ref)}${d.linkedId ? " · " + esc(docLinkedLabel(d)) : ""}${d.notes ? " · " + esc(d.notes) : ""}</div></div>
-      <button class="icon-btn danger" onclick="delDocument('${d.id}')">✕</button></div>`);
+      <button class="icon-btn danger" onclick="delDocument(${jsArg(d.id)})">✕</button></div>`);
   const combined = filesPaged.html + filesPaged.footer + linksPaged.html + linksPaged.footer;
   box.innerHTML = combined || '<div class="empty">No documents yet.</div>';
 }
@@ -2909,8 +3096,8 @@ async function refreshBackupList() {
       return `<div class="doc-row"><div class="doc-ico">🗄</div>
         <div class="doc-main"><a href="/backups/${encodeURIComponent(b.name)}" target="_blank">${esc(b.name)}</a>
         <div class="doc-sub">${(b.size / 1024).toFixed(1)} KB · ${fmtDateTime(b.modified)} · ${kind}</div></div>
-        <button class="btn small secondary" onclick="restoreBackup('${esc(b.name)}')">Restore</button>
-        <button class="icon-btn danger" title="Delete backup" onclick="deleteBackup('${esc(b.name)}')">✕</button></div>`;
+        <button class="btn small secondary" onclick="restoreBackup(${jsArg(b.name)})">Restore</button>
+        <button class="icon-btn danger" title="Delete backup" onclick="deleteBackup(${jsArg(b.name)})">✕</button></div>`;
     });
     box.innerHTML = items.length ? (paged.html + paged.footer) : '<div class="empty">No backups yet — one is created on your first save each day, or click "Backup now".</div>';
   } catch (e) { box.innerHTML = '<div class="empty">Could not load backups: ' + esc(e.message) + "</div>"; }
@@ -2927,6 +3114,8 @@ async function backupNow() {
 function restoreBackup(name) {
   confirmModal(`Restore "${name}"? Your current data will be replaced (a safety backup is taken first).`, async () => {
     try {
+      clearTimeout(saveTimer);   // a pending edit belongs to the data being replaced
+      await saveChain;
       const r = await fetch("/api/restore?name=" + encodeURIComponent(name), { method: "POST" });
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || r.status);
@@ -2956,8 +3145,13 @@ function updPersonDob(name, dob) {
 }
 function delPerson(i) {
   const name = DB.settings.persons[i];
+  /* Removing a name that records still carry would leave them pointing at nobody. */
+  const used = personRecordCount(name);
+  if (used) return toast(`${name} is still named on ${used} record(s). Rename them, or reassign or delete those records first.`, true);
   DB.settings.persons.splice(i, 1);
   if (DB.settings.personMeta) delete DB.settings.personMeta[name];
+  const fire = DB.settings.fire;
+  if (fire && fire.excludeOwners) fire.excludeOwners = fire.excludeOwners.filter(other => other !== name);
   save(); render();
 }
 function exportData() {
@@ -3018,6 +3212,7 @@ window.addEventListener("storage", e => {
 els("#nav button").forEach(b => b.onclick = () =>
   b.dataset.href ? (window.location.href = b.dataset.href) : navigate(b.dataset.page));
 loadDB().then(() => {
+  loadFoldSnapshot();
   el("#brandName").textContent = DB.settings.appName || "Family Finance";
   if (DB.settings.lastUpdated) el("#lastUpdated").textContent = "Updated " + fmtDateTime(DB.settings.lastUpdated);
   syncHideValuesBtn();

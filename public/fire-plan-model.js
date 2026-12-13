@@ -79,7 +79,11 @@
     const loans = Array.isArray(src.loans) ? src.loans : DEFAULTS.loans;
     out.loans = loans.filter(l => l && finite(l.balance) && finite(l.rate) && finite(l.emi) && l.balance > 0)
       .map(l => ({ name: String(l.name || 'Loan'), balance: l.balance, rate: Math.max(0, l.rate), emi: Math.max(0, l.emi) }));
-    for (const c of CONTROLS) out[c.key] = Math.min(Math.max(out[c.key], c.min), Math.max(c.max, c.min));
+    /* A money figure is whatever you say it is; only rates and ages are held to a range. */
+    for (const c of CONTROLS) {
+      const money = c.unit === 'money';
+      out[c.key] = Math.min(Math.max(out[c.key], money ? 0 : c.min), money ? 1e10 : Math.max(c.max, c.min));
+    }
     out.age = Math.min(Math.max(out.age, 18), 80);
     out.planAge = Math.min(Math.max(out.planAge, out.age + 5), 105);
     out.planInvest = out.planInvest < 0 ? -1 : Math.min(out.planInvest, 1e8);
@@ -446,10 +450,63 @@
     { key: 'prices', label: 'Risk: prices rise 1 point faster', patch: p => ({ inflCpi: p.inflCpi + 0.01, inflRetireCity: p.inflRetireCity + 0.01 }) },
   ]);
 
+  /* The page's plain answers, all in today's money, for stopping at month m. */
+  function report(p, run, m) {
+    const t = m / 12, point = run.at(m), goal = point.goal;
+    const deflate = Math.pow(1 + p.inflCpi, t);
+    const today = v => v / deflate;
+    const owed = p.planInvest < 0 ? 0 : point.debt;
+    /* College can fall before the stopping date; it is then paid on the way. */
+    const collegeIn = p.collegeAge - p.childAge;
+    const planned = p.stayPut ? p.stayMonthly : p.retireMonthly;
+    const rate = p.stayPut ? p.inflCpi : p.inflRetireCity;
+    const firstYear = livingSpend(p, t, 0);
+    const separate = goal.education + goal.health;
+    const addOns = goal.emergency + goal.house + goal.other + owed;
+    const forLiving = Math.max(0, point.assets - separate - addOns);
+    const share = goal.living > 0 ? forLiving / goal.living : 0;
+    const rWork = Math.pow(1 + mixReturn(p, p.workEquity, p.workDebt), 1 / 12) - 1;
+    const months = Math.round(Math.max(0, collegeIn) * 12);
+    const collegeThen = p.collegeCost * Math.pow(1 + p.inflEducation, Math.max(0, collegeIn));
+    const monthlySave = !months || !collegeThen ? 0 : rWork > 0 ? collegeThen * rWork / (Math.pow(1 + rWork, months) - 1) : collegeThen / months;
+
+    const growth = [];
+    for (let from = 0, k = 0; from < m; from += 12, k++) {
+      const to = Math.min(m, from + 12), f = Math.pow(1 + p.inflCpi, to / 12);
+      let added = 0;
+      for (let n = from + 1; n <= to; n++) {
+        const pay = Math.pow(1 + p.salaryGrowth, Math.floor((n - 1) / 12));
+        added += run.path.states[n].saved + (p.epfMonthly + p.npsMonthly) * pay;
+      }
+      const s = run.path.states[to];
+      growth.push({ age: p.age + to / 12, date: addMonths(p.startMonth, to), added: added / f,
+        total: (s.investments + s.epf + s.nps) / f, need: run.at(to).required / f });
+    }
+
+    return {
+      planned, plannedThen: planned * Math.pow(1 + rate, t),
+      /* Living-cost corpus: first year's spend times a multiple. */
+      yearly: today(firstYear), multiple: firstYear > 0 ? goal.living / firstYear : null,
+      living: today(goal.living), emergency: today(goal.emergency), house: today(goal.house), other: today(goal.other), owed: today(owed),
+      education: today(goal.education), health: today(goal.health), total: today(point.required),
+      have: today(point.assets),
+      /* The monthly living spend that nine-in-ten futures (successPct) can carry. */
+      canSpend: planned * share,
+      college: { in: collegeIn, year: Number(p.startMonth.slice(0, 4)) + Math.round(collegeIn), cost: p.collegeCost,
+        then: collegeThen, monthly: monthlySave, paidBefore: collegeIn > 0 && collegeIn <= t },
+      medical: { floater: p.floaterYearly, parents: p.parentsYearly, buffer: p.healthBuffer,
+        yearlyThen: (p.floaterYearly + p.parentsYearly) * Math.pow(1 + p.inflMedical, t), pot: today(goal.health) },
+      growth,
+    };
+  }
+
   function planner(input) {
+    const auto = !(input && finite(input.targetAge));
     const p = normalize(input);
     const run = solve(p);
     const head = outcome(p, run);
+    /* No chosen age: show the earliest one the numbers allow. */
+    if (auto) p.targetAge = head.retire ? Math.min(75, Math.ceil(head.retire.age - 1e-6)) : 60;
     const last = run.path.states.length - 1;
     /* A target already passed means "a year from now". */
     const wanted = p.targetAge > p.age ? p.targetAge : Math.ceil(p.age) + 1;
@@ -490,6 +547,7 @@
         have: target.assets / deflate(targetMonth), need: target.required / deflate(targetMonth),
         bridgeShort: target.assets >= target.required && !target.ok, monthly: neededMonthly(p, run.returns, targetMonth) },
       lasts: { typical: money.typical, unlucky: money.unlucky, upTo: money.upTo },
+      auto, report: report(p, run, targetMonth),
       retireStart: { age: p.age + targetMonth / 12, ...split(money.median[0] / deflate(targetMonth), p.retireEquity, p.retireDebt), epf: 0, nps: 0 },
       series: rows, levers,
     };

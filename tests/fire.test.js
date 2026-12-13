@@ -85,7 +85,8 @@ test("rising expenses push the date out, and falling loans are read from the app
   const before = entryFor(demo);
   const after = entryFor(dearer);
   assert.ok(after.fiMonth > before.fiMonth);
-  assert.ok(after.cashLeft < before.cashLeft && after.target > before.target);
+  /* The target itself can fall when the date moves out: there are fewer retired years to fund. */
+  assert.ok(after.cashLeft < before.cashLeft && after.target !== before.target);
   const cleared = copy(demo);
   cleared.loans = [];
   assert.strictEqual(entryFor(cleared).liabilities, 0);
@@ -176,4 +177,126 @@ test("slider and owner choices survive saving; junk does not", () => {
   const saved = Fire.normalizeFireSettings({ excludeOwners: ["A", "A", 7, ""], edits: { planInvest: 1000, targetAge: 50, investStepUp: 0.1, takeHome: 5 } });
   assert.deepStrictEqual(saved.excludeOwners, ["A"]);
   assert.deepStrictEqual(saved.edits, { planInvest: 1000, investStepUp: 0.1, targetAge: 50 });
+});
+
+test("the page's answers add up, in today's money", () => {
+  const out = plan({ collegeCost: 2000000, childAge: 5, floaterYearly: 30000, healthBuffer: 500000, targetAge: 50 });
+  const r = out.report;
+  const parts = r.living + r.emergency + r.house + r.other + r.owed + r.education + r.health;
+  assert.ok(Math.abs(parts - r.total) < 1);
+  assert.ok(Math.abs(r.yearly * r.multiple - r.living) < 1);
+  assert.strictEqual(r.growth[r.growth.length - 1].age, out.target.age);
+  assert.ok(Math.abs(r.growth[r.growth.length - 1].total - r.have) < 1);
+  assert.strictEqual(r.canSpend >= r.planned, out.target.ok);
+});
+
+test("with no chosen age the page shows the earliest one", () => {
+  const auto = plan({ targetAge: undefined });
+  assert.strictEqual(auto.auto, true);
+  assert.strictEqual(auto.target.age, Math.ceil(auto.fire.age - 1e-6));
+  assert.strictEqual(plan({ targetAge: 55 }).auto, false);
+});
+
+test("education has its own year and monthly saving; no cost means no saving", () => {
+  const c = plan({ collegeCost: 2000000, childAge: 8, collegeAge: 18 }).report.college;
+  assert.strictEqual(c.year, 2036);
+  assert.ok(c.then > c.cost && c.monthly > 0 && c.monthly * 120 < c.then);
+  assert.strictEqual(plan({ collegeCost: 0 }).report.college.monthly, 0);
+});
+
+test("typed retirement categories become the budget, and can be cleared", () => {
+  const typed = run(demo, { retireSplit: { Housing: 40000, Food: 30000, bad: -1, text: "9" } });
+  assert.deepStrictEqual(typed.settings.retireSplit, { Housing: 40000, Food: 30000 });
+  assert.strictEqual(typed.effective.retireMonthly, 70000);
+  assert.strictEqual(typed.effective.stayMonthly, 70000);
+  assert.strictEqual(run(demo, { retireSplit: {} }).effective.retireMonthly, run(demo, {}).effective.retireMonthly);
+});
+
+test("spending groups and each person's holdings come from the records", () => {
+  const fire = run(demo, {});
+  /* School fees are in the education pot, not in the spending that carries on. */
+  assert.strictEqual(fire.spendGroups.reduce((sum, g) => sum + g.amount, 0), fire.inputs.nowMonthly);
+  assert.ok(fire.mapping.householdExpense > fire.inputs.nowMonthly);
+  const held = fire.owners.reduce((sum, owner) => sum + owner.value, 0);
+  assert.strictEqual(held, fire.mapping.financialAssets + fire.mapping.ownCash);
+  assert.deepStrictEqual(run({}, {}).spendGroups, []);
+});
+
+test("a listed school fee is counted once, and your own figure replaces it", () => {
+  const listed = run(demo, {});
+  const fees = listed.mapping.householdExpense - listed.inputs.nowMonthly;
+  assert.ok(fees > 0);
+  assert.strictEqual(listed.inputs.schoolNowYearly, fees * 12);
+  assert.strictEqual(run(demo, { plan: { schoolNowYearly: 90000 } }).inputs.schoolNowYearly, 90000);
+  /* Nobody of school age: the entry is ordinary spending. */
+  assert.strictEqual(run(demo, { plan: { childAge: 1 } }).inputs.nowMonthly, listed.mapping.householdExpense);
+});
+
+test("money you type is not clamped, and a split of zeros means zero", () => {
+  const Plan = require("../public/fire-plan-model.js");
+  assert.strictEqual(Plan.normalize({ retireMonthly: 500000 }).retireMonthly, 500000);
+  assert.strictEqual(Plan.normalize({ retireMonthly: 5000 }).retireMonthly, 5000);
+  assert.strictEqual(Plan.normalize({ retEquity: 9 }).retEquity, 0.16);
+  assert.strictEqual(Fire.buildFirePlan(demo, { retireSplit: { Food: 0 } }).effective.retireMonthly, 0);
+});
+
+test("leaving someone out takes their EPF and NPS rows off the household figure", () => {
+  const db = { income: { persons: [{ name: "Asha" }, { name: "Ravi" }] }, expenses: [], goals: [], portfolio: [
+    { category: "EPF", owner: "Ravi", subCategory: "Debt", currentValue: 300 },
+    { category: "Flat", owner: "Family", subCategory: "Real Estate", currentValue: 900 }] };
+  const plan = { epf: 1000, nps: 50 };
+  assert.strictEqual(Fire.buildFirePlan(db, { plan }).effective.epf, 1000);
+  assert.strictEqual(Fire.buildFirePlan(db, { plan, excludeOwners: ["Ravi"] }).effective.epf, 700);
+  /* An owner with nothing that counts gets no chip. */
+  assert.deepStrictEqual(Fire.buildFirePlan(db, {}).owners.map(o => o.name), ["Asha", "Ravi"]);
+});
+
+test("pot notes keep short plain strings only", () => {
+  const out = FireModel.normalizeFireSettings({ potNotes: { education: ["  estimate  ", 5, ""], health: "x", other: ["y"] } });
+  assert.deepEqual(out.potNotes, { education: ["estimate"], health: [] });
+});
+
+test("an education goal is not counted again once the college pot has a cost", () => {
+  const db = { income: { persons: [] }, expenses: [], portfolio: [], goals: [
+    { id: "g1", name: "Child degree", type: "Education", value: 500 }, { id: "g2", name: "Trip", type: "Travel", value: 100 }] };
+  assert.equal(Fire.buildFirePlan(db, {}).effective.otherGoals, 600);
+  assert.equal(Fire.buildFirePlan(db, { plan: { collegeCost: 1000 } }).effective.otherGoals, 100);
+});
+
+test("bank and wallet balances are left out of net worth, allocation and FIRE", () => {
+  const Insights = require("../public/insights.js");
+  const db = { income: { persons: [] }, expenses: [], goals: [], portfolio: [
+    { category: "Fund", subCategory: "Equity", owner: "Asha", invested: 100, currentValue: 100 },
+    { category: "Demo Bank", subCategory: "Liquidity", owner: "Asha", invested: 900, currentValue: 900 }] };
+  assert.equal(Insights.computeHomeTotals(db).netWorth, 100);
+  assert.deepEqual(Insights.computeAssetAllocation(db).map(row => row.label), ["Equity"]);
+  const fire = Fire.buildFirePlan(db, {});
+  assert.deepEqual([fire.inputs.investments, fire.inputs.cash], [100, 0]);
+});
+
+test("browser load: the FIRE scripts compute from the demo data without require", () => {
+  const vm = require("node:vm");
+  const context = vm.createContext({});
+  for (const name of ["finance-math.js", "fire-plan-model.js", "fire-model.js"]) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "public", name), "utf8"), context, { filename: name });
+  }
+  context.demo = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "samples", "demo-finances.json"), "utf8"));
+  assert.equal(vm.runInContext("FireModel.computeFirePlan(demo, demo.settings.fire).ready", context), true);
+});
+
+test("leaving someone out takes only their share of EPF that no row explains", () => {
+  const db = { income: { persons: [{ name: "Asha" }, { name: "Ravi" }] }, expenses: [], goals: [], portfolio: [
+    { category: "Fund", owner: "Asha", subCategory: "Equity", currentValue: 750 },
+    { category: "Fund", owner: "Ravi", subCategory: "Equity", currentValue: 250 }] };
+  const plan = { epf: 1000, nps: 0 };
+  assert.strictEqual(Fire.buildFirePlan(db, { plan }).effective.epf, 1000);
+  assert.strictEqual(Fire.buildFirePlan(db, { plan, excludeOwners: ["Ravi"] }).effective.epf, 750);
+});
+
+test("leaving everyone out leaves no EPF behind, and gold counts toward the share", () => {
+  const db = { income: { persons: [{ name: "Asha" }, { name: "Ravi" }] }, expenses: [], goals: [], portfolio: [],
+    gold: [{ person: "Asha", grams: 3, perGramValue: 100 }, { person: "Ravi", grams: 1, perGramValue: 100 }] };
+  const plan = { epf: 1000, nps: 0 };
+  assert.strictEqual(Fire.buildFirePlan(db, { plan, excludeOwners: ["Ravi"] }).effective.epf, 750);
+  assert.strictEqual(Fire.buildFirePlan(db, { plan, excludeOwners: ["Asha", "Ravi"] }).effective.epf, 0);
 });

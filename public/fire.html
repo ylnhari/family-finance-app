@@ -10,23 +10,21 @@
 </script>
 <script src="theme.js"></script>
 <link rel="stylesheet" href="fire.css">
-<link rel="stylesheet" href="fire-plan.css">
 <link rel="stylesheet" href="fire-planner.css">
 </head>
 <body>
 <header class="fire-topbar">
-  <div><p class="eyebrow">Family Finance</p><h1>FIRE planner</h1><p>Your records, live, run through a two-phase retirement plan.</p></div>
+  <div><p class="eyebrow">Family Finance</p><h1>FIRE planner</h1><p>Your records, live. Amounts are in today's money unless it says otherwise.</p></div>
   <div class="top-actions"><button id="hideToggle" class="quiet" type="button">Hide values</button><button id="themeToggle" class="quiet" type="button">Theme</button></div>
 </header>
 <main>
   <section id="missing" class="notice" hidden></section>
   <p id="status" class="notice" role="status" hidden></p>
   <div id="planner-root" hidden></div>
-  <div id="plan-root"></div>
   <section id="fold" class="card" hidden>
     <div class="section-head"><div><p class="eyebrow">Fold</p><h2>Sync from Fold</h2></div></div>
     <label class="toggle fold-switch"><input id="foldEnabled" type="checkbox"><span>Use Fold (optional)</span></label>
-    <p class="hint">Pulls bank balances, investments and spending from Fold, read only, and keeps them on this computer. Synced data does not change your records or the plan above yet.</p>
+    <p class="hint">Pulls bank balances, investments and spending from Fold, read only, and keeps them on this computer. Synced data changes your records, and so the plan above, only when you import the saved snapshot.</p>
     <p id="foldState" role="status"></p>
     <div id="foldImport" class="fold-actions">
       <button id="foldImportRun" class="btn" type="button">Import saved Fold snapshot</button>
@@ -40,19 +38,10 @@
       <button id="foldDisconnect" class="quiet" type="button">Disconnect and delete synced data</button>
     </div>
   </section>
-  <section class="card">
-    <div class="section-head"><div><p class="eyebrow">From your records</p><h2>What counts</h2></div></div>
-    <p class="hint">Income, spending, investments, balances and loans are read live and change on their own pages.</p>
-    <div id="toggles" class="toggle-row"></div>
-  </section>
-  <section id="loansCard" class="card" hidden><div class="section-head"><div><p class="eyebrow">Debt</p><h2>Active loans</h2></div></div><div id="loans"></div></section>
-  <section id="goalsCard" class="card" hidden><div class="section-head"><div><p class="eyebrow">Reserves</p><h2>Open goals in your records</h2></div></div><div id="goals"></div></section>
 </main>
 <script src="finance-math.js"></script>
 <script src="fire-plan-model.js"></script>
 <script src="fire-model.js"></script>
-<script src="fire-plan-scene.js"></script>
-<script src="fire-plan-ui.js"></script>
 <script src="fire-planner.js"></script>
 <script src="fire.js"></script>
 <script src="fold.js"></script>

@@ -83,7 +83,7 @@ Export / Import in Settings). To let someone else use the app, just give them th
 
 ## Features
 
-- **Dashboard** — net worth, asset allocation, monthly cashflow, loan progress, upcoming goals
+- **Dashboard** — net worth, where your salary goes, spending, allocation, cash and bank, loans, goals
 - **Income** — relational salary structure per family member: enter each component once, marked "Gross (counts in CTC)" or "CTC only"; **CTC = Gross + CTC-only items and In-Hand = Gross − Deductions are computed automatically** with input validation
 - **Expenses** — sections with predefined category & location dropdowns ("add new for reuse" or "custom for this entry"); each section can track location, person, or just category & amount. Mark outside help / family support sections as **External help received**; the single **With external help** comparison shows help-covered expenses and resulting savings while keeping in-hand income unchanged.
 - **Monthly Investments** — SIPs, PF, NPS, gold schemes; tracks whether each comes from in-hand, gross or CTC
@@ -104,19 +104,21 @@ Export / Import in Settings). To let someone else use the app, just give them th
 ## Sync from Fold (optional)
 
 **Importing a snapshot.** Something that can read Fold, such as an AI assistant using Fold's connector,
-can write `data/fold/import.json` (format at the top of `fold_import.py`). Tick **Use Fold** and choose
-**Import saved Fold snapshot**. Rows are tagged `fold`; anything you already recorded, loans included, is
-left alone and not counted twice.
+can write `data/fold/import.json` (format at the top of `fold_import.py`). Press **Update from Fold** on the
+home screen's *Cash and bank* card, or run `python server.py --import-fold-snapshot` (safe to repeat, so a
+scheduler can run it). The app does not contact Fold to do this. Rows are tagged `fold`. A row you typed takes Fold's value when it clearly matches one Fold item
+(your invested amount is kept); anything ambiguous, broker-synced rows and loans you typed are left alone.
+Bank, wallet and cash balances are shown but not counted in any total.
 
 > **Built-in sync not working yet:** on 13 December 2026 Fold refused this app's sign-in registration (HTTP 403), and it
 > has not been tried past that point. Fold's terms also require its written approval to build or
 > distribute a product using Fold MCP. The rest of the app does not depend on any of this.
 
-The FIRE page (`/fire`) opens with **Your path to FIRE**: move sliders for monthly investing, its
-yearly increase, retirement age and budget, inflation and returns, and turn each person's money on or
-off. It shows the age you can stop, what you would have against what you need at your chosen age,
-the monthly amount that gets you there, growth by asset year by year, how long the money lasts and
-what moves the date. It starts from your own records and needs no connection.
+The FIRE page (`/fire`) answers one question per section: when you can stop working, the money you
+have today (tap a person to count or leave them out), what you would spend in retirement (editable
+by category), why you need that much, what you can safely take out, how the money grows, and separate
+pots for a child's education and health cover. Assumptions are folded away under *Adjust
+assumptions*. It reads your records live and works without Fold.
 
 The FIRE page (`/fire`) can pull balances, investments and spending from your
 [Fold](https://fold.money/mcp) account, read only. It is optional and off until you tick **Use Fold**; the app works fully without it, and a failed sync

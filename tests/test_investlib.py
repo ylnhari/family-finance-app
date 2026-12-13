@@ -136,6 +136,10 @@ class TestBridge(TempDataMixin):
         accounts = [{"id": "kite-1", "label": "Kite 1", "asset_class": "stocks", "owner": "Alex"}]
         self.assertEqual(bridge.live_rows(accounts, {}, "2026-01-01T00:00:00"), [])
 
+    def test_a_manual_account_is_not_called_equity(self):
+        from investlib import bridge
+        self.assertEqual(bridge.ASSET_CLASS_SUBCATEGORY["other"], "Other")
+
     def test_live_rows_maps_asset_class_to_subcategory(self):
         from investlib import bridge
         accounts = [

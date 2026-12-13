@@ -1399,20 +1399,53 @@ class FoldEndpointTests(unittest.TestCase):
         finally:
             self.srv.fold_sync = real
 
-    def test_import_refuses_when_off_and_adds_rows_when_on(self):
+    def test_import_reads_the_saved_snapshot_without_a_fold_sign_in(self):
         folder = os.path.join(self.tmp, "fold")
         os.makedirs(folder, exist_ok=True)
         with open(os.path.join(folder, "import.json"), "w", encoding="utf-8") as f:
             json.dump({"asOf": "2030-01-31", "owner": "Asha", "items": [
                 {"id": "b1", "kind": "bank", "label": "Demo Bank", "value": 10}]}, f)
         _req("POST", self.base + "/api/fold/enabled", {"enabled": False})
-        self.assertEqual(_req("POST", self.base + "/api/fold/import", {})[0], 400)
-        _req("POST", self.base + "/api/fold/enabled", {"enabled": True})
+        status, info = _req("GET", self.base + "/api/fold/snapshot")
+        self.assertEqual((status, info["present"], info["asOf"], info["stale"]), (200, True, "2030-01-31", False))
         status, report = _req("POST", self.base + "/api/fold/import", {})
         self.assertEqual((status, len(report["added"])), (200, 1))
         rows = _req("GET", self.base + "/api/data")[1]["portfolio"]
         self.assertEqual([r["source"] for r in rows if r["category"] == "Demo Bank"], ["fold"])
-        _req("POST", self.base + "/api/fold/enabled", {"enabled": False})
+        # Repeating it, as a scheduled refresh would, changes nothing.
+        status, again = self.srv.import_fold_snapshot()
+        self.assertEqual((status, again["added"], again["updated"]), (200, [], []))
+        # The command a scheduler runs prints counts and succeeds.
+        out = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "server.py"),
+                              "--data-dir", self.tmp, "--import-fold-snapshot"], capture_output=True, text=True, timeout=60)
+        self.assertEqual((out.returncode, out.stderr), (0, ""))
+        self.assertIn("unchanged", out.stdout)
+        os.remove(os.path.join(folder, "import.json"))
+        self.assertEqual(_req("GET", self.base + "/api/fold/snapshot")[1], {"present": False})
+        self.assertEqual(_req("POST", self.base + "/api/fold/import", {})[0], 404)
+
+    def test_import_does_not_need_the_sync_module(self):
+        folder = os.path.join(self.tmp, "fold")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, "import.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"asOf": "2030-01-31", "owner": "Asha", "items": []}, f)
+        real, self.srv.fold_sync = self.srv.fold_sync, None
+        try:
+            self.assertEqual(_req("POST", self.base + "/api/fold/import", {})[0], 200)
+        finally:
+            self.srv.fold_sync = real
+            os.remove(path)
+
+    def test_uploaded_page_is_downloaded_sandboxed(self):
+        _raw("POST", self.base + "/api/upload?name=page.html", body=b"<script>1</script>")
+        with urllib.request.urlopen(self.base + "/files/page.html", timeout=10) as resp:
+            self.assertTrue(resp.headers["Content-Disposition"].startswith("attachment"))
+            self.assertEqual(resp.headers["Content-Security-Policy"], "sandbox")
+
+    def test_malformed_body_is_a_400(self):
+        status, _, _ = _raw("POST", self.base + "/api/fetch-goal-price", body=b"{nope", ctype="application/json")
+        self.assertIn(status, (400, 503))   # 503 when no Gemini key is configured
 
     def test_blank_install_is_not_connected(self):
         status, body = _req("GET", self.base + "/api/fold/status")
@@ -1433,6 +1466,39 @@ class FoldEndpointTests(unittest.TestCase):
         status, location = _req_no_redirect(self.base + "/auth/fold/callback?code=x&state=y")[:2]
         self.assertEqual(status, 302)
         self.assertIn("fold=failed", location)
+
+
+class InvestLockTests(unittest.TestCase):
+    """Writes under /api/invest and broker callbacks rewrite whole files, one at a time."""
+
+    def test_a_delete_waits_while_another_write_holds_the_lock(self):
+        import server
+        httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        done = threading.Event()
+        url = "http://127.0.0.1:%d/api/invest/nothing-here" % httpd.server_address[1]
+
+        def delete():
+            _req("DELETE", url)
+            done.set()
+
+        try:
+            with server.INVEST_LOCK:
+                threading.Thread(target=delete, daemon=True).start()
+                self.assertFalse(done.wait(0.5))
+            self.assertTrue(done.wait(5))
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_delete_and_callback_wait_for_the_lock(self):
+        import server
+        source = open(server.__file__, encoding="utf-8").read()
+        for call in ("invest_api.handle_post(", "invest_api.handle_delete("):
+            before = source[:source.index(call)]
+            self.assertIn("with INVEST_LOCK", before[-200:], call)
+        auth = source[source.index('if path.startswith("/auth/"):'):]
+        self.assertIn("with INVEST_LOCK", auth[:200])
 
 
 if __name__ == "__main__":

@@ -10,10 +10,47 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
-- **Your path to FIRE** at the top of the FIRE page: sliders for monthly investing, yearly increase,
-  retirement age and budget, inflation and returns (equity, debt, gold, EPF, NPS), and toggles for whose
-  money counts. Shows the FIRE age, projected against needed at the chosen age, the monthly amount
-  needed for it, a by-asset growth chart, how long the money lasts and what moves the date.
+- Bank, wallet and cash balances are shown with their update date and left out of every total.
+- FIRE: fields for school fees, parents' ages and how long to cover them. A school fee listed under
+  expenses is counted once, in the education pot.
+
+### Fixed
+- One Fold import now adds everything a second one would, and a failed save stops an import instead of losing the edit.
+- Phone screens show tables as cards; hidden values also flatten donuts, comparison bars and charts.
+- A Fold import from inside the planner no longer ends in a "data changed in another session" error.
+- The payment schedule of a loan whose EMI a prepayment lowered starts from the original EMI again.
+- Deleting investment records and broker sign-in callbacks now wait their turn like other writes.
+- Leaving a person out of FIRE takes only their share of EPF and NPS that no portfolio row explains.
+- Fold matching respects numbers in names (Tier 1 is not Tier 2) and loan kinds, and no longer adds a typed gold or silver fund twice.
+- Hidden values also hide bar lengths, variable pay percentages and listing gains.
+- A person still named on records cannot be deleted from settings.
+- A save from the standalone planner updates the FIRE history; funded goals count as funded on the dashboard.
+- A request body that is not a JSON object is refused with a clear message instead of a server error.
+- Security: names are escaped safely inside buttons and chart tooltips, saved links can only be web or
+  mail addresses, uploaded HTML or SVG files are downloaded in a sandbox, and the folder check for
+  served files cannot be passed by a sibling folder.
+- Fold import: a shared word no longer pairs two different holdings or loans, your notes are kept,
+  and mutual funds, VPF and savings rows already recorded are not added a second time. **Update from
+  Fold** works without the optional sync module.
+- **Hide values** also masks editable amounts, the gold rate, bond gains and investment shares.
+- Physical gold with no purchase price no longer counts as gain.
+- After a "lower my EMI" prepayment, every page shows the new EMI. Loan months no longer shift west of UTC.
+- Money typed into the FIRE planner is no longer silently limited, and a spending split of zeros is kept.
+- Phone layout: a one-row menu, full-height embedded pages, and tables that fit better.
+- Concurrent investment edits and restoring a backup can no longer corrupt a file. Bad request bodies
+  return an error instead of dropping the connection.
+- Renaming an earner follows through to holdings and cards; owners missing from Settings are kept.
+- **Update from Fold** now refreshes a row you typed when it clearly matches one Fold item, keeping your invested amount.
+- **Where your salary goes:** one bar splitting a month of in-hand pay into expenses, loan EMIs,
+  investments and what stays in hand, with the largest items under each.
+- **Cash and bank** is its own home card, apart from the allocation, with an **Update from Fold** button
+  that loads the saved snapshot and shows how old it is. The same import runs without a browser:
+  `python server.py --import-fold-snapshot`.
+- Snapshot items can name a family member as owner. Rows from Fold show the date they were updated.
+- **FIRE page in plain sections:** when you can stop, the money you have today by person, editable
+  retirement spending by category, why the corpus is that size, what you can safely take out, year-by-year
+  growth, separate child education and health cover pots, and assumptions folded away. It replaces the
+  earlier two-phase view and its scene. Research notes: `docs/fire-ui-research.md`.
 - **Import a saved Fold snapshot (holdings and loans) into your records without double counting. Sync from Fold (not working yet: Fold refuses this client's registration with HTTP 403)** on the FIRE page: sign in on Fold's own page, then pull balances, investments and
   spending with read-only tools, on demand or daily. Tokens and data stay in the gitignored data folder.
   Your records are not changed yet. Needs a Fold plan that includes Fold MCP.
@@ -24,7 +61,15 @@ uses [Semantic Versioning](https://semver.org/).
   separate cost-of-living, home-town, medical and education inflation, Monte Carlo sizing, work and
   passive-income scenarios, an import for plan assumptions and an export of the monthly history.
 
+### Fixed
+- Salary Growth and the allocation donuts fill their cards; the "Invested vs Current by Class" bars are
+  drawn again; Income, Expenses and Portfolio no longer scroll sideways on a phone.
+
 ### Changed
+- **Home screen uses the whole width.** The cards dropped by the first redesign are back (spend by
+  section, investment mix, outflow by group, investment performance, active loans), cards fill each row,
+  key numbers sit in one strip, allocation is a slim bar, and completed goals are folded away.
+- Importing a saved Fold snapshot no longer needs the **Use Fold** tick, because it only reads a local file.
 - **Investments dashboard (`/invest`) leads with answers, not data sources.** The page used to open on
   broker sync and three IPO lists, with per-account values about 18,000 px down. It now shows total
   value, invested and gain, a "Needs your attention" strip, a card per person (select one to filter), and

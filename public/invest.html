@@ -168,7 +168,8 @@
   .pill.SKIP  { background: rgba(220,38,38,.16); color: var(--neg); }
   .pill.NEUTRAL { background: rgba(100,116,139,.18); color: var(--muted); }
   .pill.CAUTION { background: rgba(217,119,6,.18); color: #d97706; }
-  @media (prefers-color-scheme: dark) { .pill.CAUTION { color: #fbbf24; } }
+  :root[data-theme="dark"] .pill.CAUTION { color: #fbbf24; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .pill.CAUTION { color: #fbbf24; } }
 
   .badge { display: inline-flex; align-items: center; gap: .35rem; padding: .2rem .55rem; border-radius: 8px; font-size: .76rem; font-weight: 600; }
   .badge.ok { background: rgba(22,163,74,.14); color: var(--pos); }
@@ -179,7 +180,8 @@
 
   .chip { display: inline-block; padding: .1rem .5rem; border-radius: 7px; font-size: .74rem; font-weight: 600;
     background: rgba(99,102,241,.12); color: var(--accent); }
-  @media (prefers-color-scheme: dark) { .chip { color: #a5b4fc; } }
+  :root[data-theme="dark"] .chip { color: #a5b4fc; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .chip { color: #a5b4fc; } }
 
   /* buttons / inputs */
   button, .btn {
@@ -1075,10 +1077,10 @@ function renderHero(ov) {
   const total = t.value || 1;
   document.getElementById("alloc").hidden = classes.length === 0;
   document.getElementById("allocBar").innerHTML = classes.map(([c, v]) =>
-    `<span style="width:${(v / total * 100).toFixed(2)}%;background:${classColor(c)}" title="${esc(prettyClass(c))}: ${inr(v)}"></span>`).join("");
+    `<span style="width:${(hideValues ? 100 / classes.length : v / total * 100).toFixed(2)}%;background:${classColor(c)}" title="${esc(prettyClass(c))}: ${inr(v)}"></span>`).join("");
   document.getElementById("allocLegend").innerHTML = classes.map(([c, v]) =>
     `<span class="item"><span class="dot" style="background:${classColor(c)}"></span>
-      ${esc(prettyClass(c))} <b>${inr(v)}</b> <span class="pct">${(v / total * 100).toFixed(0)}%</span></span>`).join("");
+      ${esc(prettyClass(c))} <b>${inr(v)}</b> <span class="pct">${hideValues ? "" : (v / total * 100).toFixed(0) + "%"}</span></span>`).join("");
 }
 
 // one chip per thing that needs a decision or a second look; each opens the section that fixes it
@@ -1131,8 +1133,8 @@ function renderPeople(ov) {
       <span class="pc-name">${esc(p.owner || "Unassigned")}</span>
       <span class="pc-val">${inr(p.value)}</span>
       <span class="pc-gain">${gainSpan(p.gain, p.gain_pct)}</span>
-      <span class="pc-bar"><i style="width:${Math.min(p.share, 100)}%"></i></span>
-      <span class="pc-foot">${p.share.toFixed(1)}% of total · ${plural(p.accounts.length, "account")}${p.owner ? "" : " · set an owner under Data and sync"}</span>
+      <span class="pc-bar"><i style="width:${hideValues ? 0 : Math.min(p.share, 100)}%"></i></span>
+      <span class="pc-foot">${hideValues ? "•••" : p.share.toFixed(1) + "%"} of total · ${plural(p.accounts.length, "account")}${p.owner ? "" : " · set an owner under Data and sync"}</span>
     </button>`;
   }).join("");
   document.getElementById("people-hint").textContent = PERSON_FILTER
@@ -1246,7 +1248,7 @@ async function render() {
     const action = !t.configured ? ""
       : needsLogin
         ? `<a class="btn btn-primary" href="/auth/${t.kind}/${id}/login">→ Login &amp; sync</a>`
-        : `<button onclick="syncAccount('${id}', this)">↻ ${syncFailing ? "Retry sync" : "Sync now"}</button>`;
+        : `<button data-id="${esc(id)}" onclick="syncAccount(this.dataset.id, this)">↻ ${syncFailing ? "Retry sync" : "Sync now"}</button>`;
     return `<tr><td>${acctCell(id)}</td><td>${cred}</td><td>${tok}${syncBadge}${syncNote}</td><td class="num">${action}</td></tr>`;
   }).join("");
 
@@ -1279,10 +1281,9 @@ async function render() {
   // ---- signals ----
   document.querySelector("#signals tbody").innerHTML = signals.map(s => {
     const cls = s.pnl_pct >= 0 ? "pos" : "neg";
-    const sign = s.pnl_pct >= 0 ? "+" : "";
     return `<tr><td>${acctCell(s.account)}</td><td class="sym">${esc(s.symbol)}</td>
       <td class="num">${inr(s.value)}</td>
-      <td class="num ${cls}">${sign}${Number(s.pnl_pct).toFixed(1)}%</td>
+      <td class="num ${cls}">${signedPct(Number(s.pnl_pct))}</td>
       <td class="muted">${esc(s.reasons.join("; "))}</td></tr>`;
   }).join("");
   document.getElementById("signals-empty").hidden = signals.length > 0;
@@ -1297,21 +1298,29 @@ async function render() {
       <td class="faint">${info ? esc(info.as_of) : "no data yet"}</td>
       <td class="faint">${info ? esc(info.source || "") : ""}</td>
       <td class="num" style="white-space:nowrap">
-        ${MANUAL_TYPES.has(a.broker_type) ? `<button class="mini-btn" title="Add / edit holdings" onclick="openHoldings('${esc(a.id)}')">＋ Holdings</button>` : ""}
-        <button class="mini-btn" title="Rename label" onclick="editLabel('${esc(a.id)}')">✎</button>
-        <button class="mini-btn" title="Delete account" onclick="deleteAccount('${esc(a.id)}')">🗑</button>
+        ${MANUAL_TYPES.has(a.broker_type) ? `<button data-id="${esc(a.id)}" class="mini-btn" title="Add / edit holdings" onclick="openHoldings(this.dataset.id)">＋ Holdings</button>` : ""}
+        <button data-id="${esc(a.id)}" class="mini-btn" title="Rename label" onclick="editLabel(this.dataset.id)">✎</button>
+        <button data-id="${esc(a.id)}" class="mini-btn" title="Delete account" onclick="deleteAccount(this.dataset.id)">🗑</button>
       </td></tr>`;
   }).join("");
 
   document.getElementById("import-files").innerHTML =
     files.csv.length ? files.csv.map(f => `<option>${esc(f)}</option>`).join("") : "<option value=''>no CSVs in imports/</option>";
-  document.getElementById("import-account").innerHTML =
-    accounts.map(a => `<option value="${esc(a.id)}">${esc(a.label)} (${esc(a.id)})</option>`).join("");
+  document.getElementById("import-account").innerHTML = accounts.length
+    ? accounts.map(a => `<option value="${esc(a.id)}">${esc(a.label)} (${esc(a.id)})</option>`).join("")
+    : "<option value=''>add an account first</option>";
+  document.querySelector("#import-form button").disabled = !accounts.length;
+  // no rows, no header row: the empty-state line above says what to do
+  document.getElementById("accounts").parentElement.hidden = !accounts.length;
+  document.getElementById("tokens").parentElement.hidden = !Object.keys(tokens).length;
 
   // ---- Wint Wealth statement import ----
   const bondAccounts = accounts.filter(a => a.asset_class === "bonds");
   document.getElementById("wint-import-account").innerHTML =
-    bondAccounts.map(a => `<option value="${esc(a.id)}">${esc(a.label)} (${esc(a.id)})</option>`).join("");
+    bondAccounts.length
+      ? bondAccounts.map(a => `<option value="${esc(a.id)}">${esc(a.label)} (${esc(a.id)})</option>`).join("")
+      : "<option value=''>add a bonds account first</option>";
+  document.querySelector("#wint-import-form button").disabled = !bondAccounts.length;
   document.getElementById("wint-holding-files").innerHTML =
     files.xlsx.length ? files.xlsx.map(f => `<option>${esc(f)}</option>`).join("") : "<option value=''>no xlsx in imports/</option>";
   document.getElementById("wint-cashflow-files").innerHTML =
@@ -1412,8 +1421,8 @@ function renderAllotments(rows) {
       .filter(Boolean).join("<br>") || '<span class="faint">—</span>';
     const alloted = r.status === "ALLOTTED";
     const gain = alloted
-      ? pctCell(r.gain_pct) + (r.gain_amount != null
-          ? `<br><span class="faint">${r.gain_amount >= 0 ? "+" : ""}${inr(r.gain_amount)}</span>` : "")
+      ? (hideValues ? signedPct(r.gain_pct) : pctCell(r.gain_pct)) + (r.gain_amount != null
+          ? `<br><span class="faint">${signedInr(r.gain_amount)}</span>` : "")
       : "—";
     return `<tr>
       <td class="sym">${esc(r.name)}</td>
@@ -1622,7 +1631,7 @@ function renderBonds() {
     return a;
   }, {invested: 0, received: 0, upcoming: 0, gain: 0});
   const finalTotal = agg.received + agg.upcoming;
-  const gainCls = agg.gain >= 0 ? "pos" : "neg", gainSign = agg.gain >= 0 ? "+" : "";
+  const gainCls = agg.gain >= 0 ? "pos" : "neg";
   const gainPct = agg.invested ? agg.gain / agg.invested * 100 : 0;
   const tile = (k, v) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`;
   document.getElementById("bonds-stats").innerHTML =
@@ -1630,13 +1639,13 @@ function renderBonds() {
     tile("Invested", inr(agg.invested)) +
     tile("Received so far", inr(agg.received)) +
     tile("Still to come", inr(agg.upcoming)) +
-    tile("Net gain", `<span class="${gainCls}">${gainSign}${inr(agg.gain).slice(1)} <small>${gainSign}${gainPct.toFixed(1)}%</small></span>`);
+    tile("Net gain", `<span class="${gainCls}">${signedInr(agg.gain)} <small>${signedPct(gainPct)}</small></span>`);
 
   // table (incrementally loaded; stats + charts above still use the full filtered set)
   const shown = rows.slice(0, BOND_LIMIT);
   document.querySelector("#bonds tbody").innerHTML = shown.map(b => {
     const c = bondCash(b), bkt = repayBucket(b), col = REPAY_COLORS[bkt];
-    const gCls = c.gain >= 0 ? "pos" : "neg", gSign = c.gain >= 0 ? "+" : "";
+    const gCls = c.gain >= 0 ? "pos" : "neg";
     const rate = b.xirr_pct != null ? b.xirr_pct.toFixed(2) + "% XIRR"
       : b.ytm_pct != null ? b.ytm_pct.toFixed(1) + "% YTM" : "";
     return `<tr><td>${acctCell(b.account)}</td>
@@ -1648,7 +1657,7 @@ function renderBonds() {
       <td class="num">${inr(c.received)}</td>
       <td class="num">${inr(c.upcoming)}</td>
       <td class="num"><b>${inr(c.finalTotal)}</b></td>
-      <td class="num ${gCls}">${gSign}${inr(c.gain).slice(1)}<br><span class="faint">${gSign}${c.gainPct.toFixed(1)}%</span></td>
+      <td class="num ${gCls}">${signedInr(c.gain)}<br><span class="faint">${signedPct(c.gainPct)}</span></td>
       <td>${b.next_cashflow_date ? `${prettyDate(b.next_cashflow_date)}<br><span class="faint">${inr(b.next_cashflow_amount)}</span>` : "—"}</td>
       </tr>`;
   }).join("");
@@ -1669,6 +1678,7 @@ function toggleBondCap() { BOND_LIMIT += BOND_CAP; renderBonds(); }
 // dashed tick = invested (bar length past the tick is profit). Colour by repay style.
 function drawBondCashflow(rows) {
   const host = document.getElementById("chart-bond-cashflow");
+  if (hideValues) { host.innerHTML = '<div class="chart-empty">Hidden while values are hidden.</div>'; return; }
   if (!rows.length) { host.innerHTML = '<div class="chart-empty">No bonds in range.</div>'; return; }
   const data = rows.map(b => ({b, c: bondCash(b), col: REPAY_COLORS[repayBucket(b)]}))
                    .sort((a, z) => z.c.finalTotal - a.c.finalTotal);
@@ -1698,9 +1708,8 @@ function drawBondCashflow(rows) {
   host.innerHTML = svg;
   host.querySelectorAll(".mark").forEach(el => {
     const d = data[+el.dataset.i], c = d.c;
-    const gSign = c.gain >= 0 ? "+" : "";
     const bought = d.b.purchase_date ? `bought ${prettyDate(d.b.purchase_date)}<br>` : "";
-    chartTip(el, `<b>${esc(d.b.symbol)}</b><br>${bought}invested <b>${inr(c.invested)}</b><br>received <b>${inr(c.received)}</b> · to come <b>${inr(c.upcoming)}</b><br>final <b>${inr(c.finalTotal)}</b> · gain <b>${gSign}${inr(c.gain).slice(1)}</b>`);
+    chartTip(el, `<b>${esc(d.b.symbol)}</b><br>${bought}invested <b>${inr(c.invested)}</b><br>received <b>${inr(c.received)}</b> · to come <b>${inr(c.upcoming)}</b><br>final <b>${inr(c.finalTotal)}</b> · gain <b>${signedInr(c.gain)}</b>`);
   });
 }
 
@@ -1708,6 +1717,7 @@ function drawBondCashflow(rows) {
 // (translucent). Makes the difference plain — staggered has already returned more.
 function drawRepayStyle(rows) {
   const host = document.getElementById("chart-repay");
+  if (hideValues) { host.innerHTML = '<div class="chart-empty">Hidden while values are hidden.</div>'; return; }
   const order = ["Staggered", "At maturity", "Other"];
   const buckets = {};
   for (const b of rows) {

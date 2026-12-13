@@ -497,3 +497,34 @@ test("findLikelyDuplicateRows: tolerance is the documented constant and is overr
   assert.equal(findLikelyDuplicateRows([far, live()]).length, 0);
   assert.equal(findLikelyDuplicateRows([far, live()], 0.25).length, 1);
 });
+
+test("a past lower-my-EMI prepayment changes the EMI reported; a future one does not yet", () => {
+  const loan = { principal: 1200000, annualRate: 0.1, tenureMonths: 120, startDate: "2020-01-01" };
+  const full = loanState(loan).emi;
+  const paid = at => loanState({ ...loan, prepayments: [{ month: at, amount: 300000, adjustMode: "emi" }] }).emi;
+  assert.ok(paid(6) < full - 1000);
+  approx(paid(119), full);
+});
+
+test("months are counted on the calendar, not from UTC midnight", () => {
+  const now = new Date(), first = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
+  const zone = process.env.TZ;
+  process.env.TZ = "America/Los_Angeles";
+  assert.equal(loanState({ principal: 1000, annualRate: 0.1, tenureMonths: 12, startDate: first }).paidMonths, 0);
+  if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone;
+});
+
+test("a section marked as an expense stays one, whatever its name", () => {
+  const row = { group: "External Help / Family Support", amount: 100 };
+  assert.equal(isExternalHelpEntry(row, {}), true);
+  assert.equal(isExternalHelpEntry(row, { [row.group]: { kind: "expense" } }), false);
+});
+
+test("a lowered EMI is reported apart from the original one the schedule starts from", () => {
+  const loan = { principal: 1200000, annualRate: 0.12, tenureMonths: 120, startDate: "2000-01-01",
+    prepayments: [{ month: 2, amount: 300000, adjustMode: "emi" }] };
+  const state = loanState(loan);
+  assert.ok(state.emi < state.baseEMI);
+  const schedule = amortSchedule(loan.principal, loan.annualRate, loan.tenureMonths, state.baseEMI, 0, loan.prepayments);
+  assert.strictEqual(schedule.rows[0].emi.toFixed(2), state.baseEMI.toFixed(2));
+});

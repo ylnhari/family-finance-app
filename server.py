@@ -36,7 +36,7 @@ try:
 except ImportError:
     fold_sync = fold_import = None
 import invest_api
-from atomic_write import atomic_write_json
+from atomic_write import atomic_write_bytes, atomic_write_json
 from investlib import bridge as invest_bridge
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -689,6 +689,57 @@ def render_markdown(md_text):
     )
 
 
+FOLD_SNAPSHOT_STALE_DAYS = 7
+
+
+def fold_snapshot_path():
+    return os.path.join(DATA_DIR, "fold", "import.json")
+
+
+def fold_snapshot_status():
+    """Whether a saved snapshot exists and how old it is. No figures."""
+    try:
+        with open(fold_snapshot_path(), encoding="utf-8") as f:
+            as_of = str(json.load(f).get("asOf") or "")
+        age = (date.today() - date.fromisoformat(as_of)).days
+    except (OSError, ValueError, AttributeError):
+        return {"present": False}
+    return {"present": True, "asOf": as_of, "ageDays": max(0, age),
+            "stale": age > FOLD_SNAPSHOT_STALE_DAYS}
+
+
+def import_fold_snapshot():
+    """Merge the saved snapshot. Returns (200, report) or (status, message).
+
+    Reads only the local file, so it works without any Fold sign-in. Safe to repeat:
+    a second run with the same snapshot changes nothing."""
+    try:
+        with open(fold_snapshot_path(), encoding="utf-8") as f:
+            snapshot = json.load(f)
+    except (OSError, ValueError):
+        return 404, "There is no readable Fold snapshot to import."
+    with file_lock(data_file()):
+        doc = _read_data_unlocked()
+        try:
+            view = invest_bridge.inject_live_rows(json.loads(json.dumps(doc)))
+        except Exception:
+            # Without the broker rows, shares could be counted twice.
+            return 409, "Synced broker holdings could not be read; nothing was imported."
+        before = json.dumps(doc, sort_keys=True)
+        try:
+            report = fold_import.merge(doc, view, snapshot)
+        except fold_import.SnapshotError as e:
+            return 400, str(e)
+        report["changed"] = json.dumps(doc, sort_keys=True) != before
+        if report["changed"]:
+            make_backup("prefold")
+            atomic_write_json(data_file(), doc)
+    return 200, report
+
+
+INVEST_LOCK = threading.Lock()
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "FamilyFinance/1.0"
 
@@ -844,28 +895,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _fold_import(self):
         """Merge <data-dir>/fold/import.json into the portfolio through the normal save path."""
-        if not fold_sync.status()["enabled"]:
-            return self._err(400, "Fold is turned off.")
-        try:
-            with open(os.path.join(DATA_DIR, "fold", "import.json"), encoding="utf-8") as f:
-                snapshot = json.load(f)
-        except (OSError, ValueError):
-            return self._err(404, "There is no readable Fold snapshot to import.")
-        with file_lock(data_file()):
-            doc = _read_data_unlocked()
-            try:
-                view = invest_bridge.inject_live_rows(json.loads(json.dumps(doc)))
-            except Exception:
-                # Without the broker rows, shares could be counted twice.
-                return self._err(409, "Synced broker holdings could not be read; nothing was imported.")
-            try:
-                report = fold_import.merge(doc, view, snapshot)
-            except fold_import.SnapshotError as e:
-                return self._err(400, str(e))
-            if report["added"] or report["updated"]:
-                make_backup("prefold")
-                atomic_write_json(data_file(), doc)
-        return self._send(200, report)
+        status, body = import_fold_snapshot()
+        return self._send(200, body) if status == 200 else self._err(status, body)
 
     def _fold_post(self, path):
         try:
@@ -903,11 +934,17 @@ class Handler(BaseHTTPRequestHandler):
             return self._serve_file(os.path.join(PUBLIC_DIR, "fire.html"))
         if fold_sync and path == "/auth/fold/callback":
             return self._fold_callback(parse_qs(parsed.query))
+        if fold_import and path == "/api/fold/snapshot":
+            return self._send(200, fold_snapshot_status())
         if fold_sync and path == "/api/fold/status":
             return self._send(200, fold_sync.status())
         if fold_sync and path == "/api/fold/shape":
             return self._send(200, fold_sync.shape_report())
-        if path.startswith("/api/invest/") or path.startswith("/auth/"):
+        if path.startswith("/auth/"):      # a broker callback saves tokens
+            with INVEST_LOCK:
+                result = invest_api.handle_get(path, parse_qs(parsed.query))
+            return self._invest(result)
+        if path.startswith("/api/invest/"):
             return self._invest(invest_api.handle_get(path, parse_qs(parsed.query)))
         if path == "/api/ping":
             self._send(200, {"app": REGISTRY_KEY, "dataDir": os.path.abspath(DATA_DIR)})
@@ -959,7 +996,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/":
                 path = "/index.html"
             fp = os.path.normpath(os.path.join(PUBLIC_DIR, path.lstrip("/")))
-            if not fp.startswith(PUBLIC_DIR):
+            if not fp.startswith(os.path.join(PUBLIC_DIR, "")):
                 return self._err(403, "Forbidden")
             self._serve_file(fp)
 
@@ -978,7 +1015,7 @@ class Handler(BaseHTTPRequestHandler):
         if not name.lower().endswith(".md"):
             return self._err(404, "Not found")
         fp = os.path.normpath(os.path.join(DOCS_DIR, name))
-        if not fp.startswith(DOCS_DIR):
+        if not fp.startswith(os.path.join(DOCS_DIR, "")):
             return self._err(403, "Forbidden")
         if not os.path.isfile(fp):
             return self._err(404, "Not found")
@@ -994,8 +1031,15 @@ class Handler(BaseHTTPRequestHandler):
         ext = os.path.splitext(fp)[1].lower()
         ctype = MIME.get(ext, "application/octet-stream")
         extra = {}
-        if download and ctype == "application/octet-stream":
-            extra["Content-Disposition"] = 'inline; filename="%s"' % os.path.basename(fp)
+        if download:
+            # An uploaded page or SVG must never run as this app: download it, sandboxed.
+            active = ext in (".html", ".htm", ".svg", ".xml", ".xhtml", ".js", ".mjs")
+            extra["X-Content-Type-Options"] = "nosniff"
+            if active:
+                extra["Content-Security-Policy"] = "sandbox"
+            if active or ctype == "application/octet-stream":
+                extra["Content-Disposition"] = '%s; filename="%s"' % (
+                    "attachment" if active else "inline", os.path.basename(fp).replace('"', ""))
         with open(fp, "rb") as f:
             body = f.read()
         self._send(200, body, ctype, extra)
@@ -1043,11 +1087,20 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._require_same_origin_write():
             return
+        try:
+            return self._post()
+        except ValueError as e:   # malformed or oversized request body
+            return self._err(400, str(e))
+
+    def _post(self):
         parsed = urlparse(self.path)
-        if fold_sync and parsed.path.startswith("/api/fold/"):
+        if (fold_sync and parsed.path.startswith("/api/fold/")) or (fold_import and parsed.path == "/api/fold/import"):
             return self._fold_post(parsed.path)
         if parsed.path.startswith("/api/invest/"):
-            return self._invest(invest_api.handle_post(parsed.path, self._body()))
+            body = self._body()
+            with INVEST_LOCK:   # each handler reads, changes and rewrites a whole JSON file
+                result = invest_api.handle_post(parsed.path, body)
+            return self._invest(result)
         if parsed.path == "/api/backup":
             name = make_backup("manual")
             if not name:
@@ -1065,12 +1118,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._err(400, "Backup file is not valid JSON: %s" % e)
             with file_lock(data_file()):
                 make_backup("prerestore")            # safety snapshot of current data
-                shutil.copy2(src, data_file())
+                with open(src, "rb") as backup:
+                    atomic_write_bytes(data_file(), backup.read())
             return self._send(200, {"ok": True, "restored": name})
         if parsed.path == "/api/fetch-goal-price":
             if not GEMINI_API_KEY:
                 return self._err(503, "Gemini API key not configured")
-            body = json.loads(self._body().decode("utf-8"))
+            try:
+                body = json.loads(self._body().decode("utf-8"))
+            except ValueError:
+                return self._err(400, "Invalid JSON")
+            if not isinstance(body, dict):
+                return self._err(400, "Expected a JSON object")
             goal_name = str(body.get("name", "")).strip()
             goal_type = str(body.get("type", "")).strip()
             if not goal_name:
@@ -1093,7 +1152,12 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/extract-payslip":
             if not GEMINI_API_KEY:
                 return self._err(503, "Gemini API key not configured. Set GEMINI_API_KEY in your environment.")
-            body = json.loads(self._body().decode("utf-8"))
+            try:
+                body = json.loads(self._body().decode("utf-8"))
+            except ValueError:
+                return self._err(400, "Invalid JSON")
+            if not isinstance(body, dict):
+                return self._err(400, "Expected a JSON object")
             name = safe_name(body.get("filename", ""))
             fp   = os.path.join(files_dir(), name)
             if not os.path.isfile(fp):
@@ -1132,7 +1196,9 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         if path.startswith("/api/invest/"):
-            return self._invest(invest_api.handle_delete(path, parse_qs(parsed.query)))
+            with INVEST_LOCK:
+                result = invest_api.handle_delete(path, parse_qs(parsed.query))
+            return self._invest(result)
         if path.startswith("/api/backups/"):
             n = safe_name(path[len("/api/backups/"):])
             fp = os.path.join(backups_dir(), n)
@@ -1261,6 +1327,8 @@ def main():
     ap.add_argument("--demo", action="store_true",
                     help="Run on a throwaway demo dataset in demo-data/ (seeded from "
                          "samples/), leaving your real data/ folder completely untouched")
+    ap.add_argument("--import-fold-snapshot", action="store_true",
+                    help="merge <data-dir>/fold/import.json into the records, then exit")
     args = ap.parse_args()
 
     seed = None
@@ -1287,6 +1355,17 @@ def main():
         ensure_demo_invest_data()
     if fold_sync:
         fold_sync.DATA_DIR = DATA_DIR
+    if args.import_fold_snapshot:
+        if not fold_import:
+            print("The Fold add-on is not installed.")
+            sys.exit(1)
+        status, report = import_fold_snapshot()
+        if status != 200:
+            print(report)
+            sys.exit(1)
+        # Counts only: labels and figures stay out of scheduler logs.
+        print("Fold snapshot: " + ", ".join("%d %s" % (len(v), k) for k, v in report.items() if isinstance(v, list)))
+        return
 
     port = args.port if args.port is not None else get_registered_port()
     if port is None:
