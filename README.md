@@ -104,7 +104,8 @@ Export / Import in Settings). To let someone else use the app, just give them th
 ## Sync from Fold (optional)
 
 The FIRE page (`/fire`) can pull balances, investments and spending from your
-[Fold](https://fold.money/mcp) account, read only. Choose **Connect Fold** and sign in on Fold's
+[Fold](https://fold.money/mcp) account, read only. It is optional and off until you tick **Use Fold**; the app works fully without it, and a failed sync
+keeps the last saved data. Choose **Connect Fold** and sign in on Fold's
 own page with your phone number and the code Fold texts you; the app never sees either. Then use
 **Sync from Fold**, or tick the daily refresh (it runs while the app is running).
 

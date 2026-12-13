@@ -234,6 +234,8 @@ is installed in this project, so no rendered browser smoke check was performed.
 ## Fold sync (`test_fold_sync.py`, `test_server.py`)
 
 - Sign-in uses PKCE and a one-time state; a wrong or reused state is refused.
+- Fold is off by default; off means no calls. The app loads and saves with Fold off, broken or removed.
+- A failed sync keeps the last saved data.
 - Only the listed `get_`/`list_` tools are called, even when the server offers write tools.
 - The field-name report holds no values. Disconnect removes tokens and synced data.
 - All against a fake server on loopback; tests never contact Fold. There is deliberately no demo

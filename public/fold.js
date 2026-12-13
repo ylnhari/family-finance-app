@@ -17,6 +17,10 @@
   function paint(){
     el("fold").hidden=!state;
     if(!state)return;
+    el("foldEnabled").checked=state.enabled;
+    el("foldEnabled").disabled=busy;
+    el("foldActions").hidden=!state.enabled;
+    if(!state.enabled){el("foldState").textContent=notice||"Fold is off. The app works fully without it.";el("foldState").className=notice?"negative":"";return;}
     const problem=notice||state.lastError||"";
     el("foldState").textContent=busy?"Working…":problem||describe();
     el("foldState").className=!busy&&problem?"negative":"";
@@ -37,6 +41,7 @@
     busy=false;
     try{await refresh();}catch(error){paint();}
   }
+  el("foldEnabled").onchange=()=>{const enabled=el("foldEnabled").checked;act(()=>call("/api/fold/enabled",{enabled}));};
   el("foldConnect").onclick=()=>act(async()=>{
     const {url}=await call("/api/fold/connect",{});
     (window.top||window).location.assign(url);

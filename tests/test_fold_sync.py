@@ -98,6 +98,7 @@ class FoldSyncTests(unittest.TestCase):
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def sign_in(self):
+        fold_sync.set_enabled(True)
         url = fold_sync.start_sign_in("http://127.0.0.1:1/auth/fold/callback")
         query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
         self.assertEqual(query["code_challenge_method"], "S256")
@@ -112,6 +113,7 @@ class FoldSyncTests(unittest.TestCase):
             fold_sync.finish_sign_in("code-1", query["state"])
 
     def test_wrong_state_is_refused(self):
+        fold_sync.set_enabled(True)
         fold_sync.start_sign_in("http://127.0.0.1:1/auth/fold/callback")
         with self.assertRaises(fold_sync.FoldError):
             fold_sync.finish_sign_in("code-1", "not-the-state")
@@ -152,6 +154,32 @@ class FoldSyncTests(unittest.TestCase):
         fold_sync.set_daily(True)
         self.assertTrue(fold_sync.refresh_if_due())
         self.assertFalse(fold_sync.refresh_if_due())
+
+    def test_off_by_default_and_off_means_no_calls(self):
+        self.assertFalse(fold_sync.status()["enabled"])
+        with self.assertRaises(fold_sync.FoldError):
+            fold_sync.start_sign_in("http://127.0.0.1:1/auth/fold/callback")
+        self.sign_in()
+        fold_sync.set_daily(True)
+        fold_sync.set_enabled(False)
+        self.assertFalse(fold_sync.refresh_if_due())
+        with self.assertRaises(fold_sync.FoldError):
+            fold_sync.sync()
+        self.assertEqual(FakeFold.calls, [])
+
+    def test_a_failed_sync_keeps_the_last_saved_data(self):
+        self.sign_in()
+        fold_sync.sync()
+        snapshot = Path(self.dir) / "fold" / "snapshot.json"
+        before = snapshot.read_bytes()
+        working, fold_sync.BASE_URL = fold_sync.BASE_URL, "http://127.0.0.1:1"
+        try:
+            with self.assertRaises(fold_sync.FoldError):
+                fold_sync.sync()
+        finally:
+            fold_sync.BASE_URL = working
+        self.assertEqual(snapshot.read_bytes(), before)
+        self.assertTrue(fold_sync.status()["lastError"])
 
     def test_disconnect_removes_tokens_and_data(self):
         self.sign_in()

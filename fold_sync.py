@@ -7,6 +7,10 @@ tools listed in READ_TOOLS, and keeps tokens and the snapshot under
 Nothing from the app's records is sent to Fold.
 
 It does not write into finances.json.
+
+Fold is an optional add-on and is off until the person turns it on. With it off,
+failing or deleted, the rest of the app is unaffected, and a failed sync keeps
+the last saved data.
 """
 
 import base64
@@ -116,9 +120,27 @@ def _oauth_post(path, fields, as_json=False):
 
 # ---------- OAuth ----------
 
+def _require_enabled():
+    if not _load("status.json").get("enabled"):
+        raise FoldError("Fold is turned off.")
+
+
+def set_enabled(enabled):
+    """Off stops every call to Fold. The sign-in and saved data are kept."""
+    with _lock:
+        saved = _load("status.json")
+        saved["enabled"] = bool(enabled)
+        if not enabled:
+            saved["last_error"] = None
+            _pending.clear()
+        _save("status.json", saved)
+        return status()
+
+
 def start_sign_in(redirect_uri):
     """Register this install with Fold if needed and return the sign-in URL."""
     with _lock:
+        _require_enabled()
         client = _load("client.json")
         if client.get("redirect_uri") != redirect_uri or not client.get("client_id"):
             reply = _oauth_post("/oauth/register", {
@@ -201,8 +223,9 @@ def disconnect(delete_data=True):
                 pass
         _remove("auth.json")
         if delete_data:
+            enabled = bool(_load("status.json").get("enabled"))
             _remove("snapshot.json")
-            _remove("status.json")
+            _save("status.json", {"enabled": enabled})
         _pending.clear()
         return {"revoked": revoked}
 
@@ -325,6 +348,7 @@ def _call(session, tool):
 def sync():
     """Pull every available read tool into the local snapshot."""
     with _lock:
+        _require_enabled()
         try:
             session = _Session()
             session.open()
@@ -353,14 +377,19 @@ def sync():
                         tools[name] = reply
             if not tools:
                 raise FoldError("Fold returned no data.")
-        except FoldError as e:
+        except Exception as raised:
+            # Anything unexpected from a remote reply is reported like any other failure.
+            e = raised if isinstance(raised, FoldError) else FoldError("Fold sent a reply this app could not read.")
             status_now = _load("status.json")
             status_now["last_error"] = str(e)
             status_now["last_attempt"] = time.time()
             _save("status.json", status_now)
-            raise
+            raise e
         now = time.time()
-        _save("snapshot.json", {"synced_at": now, "tools": tools})
+        # A tool that failed this time keeps the values saved last time.
+        previous = _load("snapshot.json").get("tools") or {}
+        kept = {name: previous[name] for name in skipped if name in previous}
+        _save("snapshot.json", {"synced_at": now, "tools": {**kept, **tools}})
         status_now = _load("status.json")
         status_now.update({"last_sync": now, "last_attempt": now, "last_error": None,
                            "synced_tools": sorted(tools), "skipped": skipped})
@@ -371,6 +400,7 @@ def sync():
 def status():
     saved = _load("status.json")
     return {
+        "enabled": bool(saved.get("enabled")),
         "connected": bool(_load("auth.json").get("access_token")),
         "daily": bool(saved.get("daily")),
         "lastSync": saved.get("last_sync"),
@@ -435,7 +465,7 @@ def shape_report():
 def refresh_if_due(now=None):
     saved = _load("status.json")
     now = time.time() if now is None else now
-    if not saved.get("daily") or not _load("auth.json").get("access_token"):
+    if not saved.get("enabled") or not saved.get("daily") or not _load("auth.json").get("access_token"):
         return False
     if now - (saved.get("last_attempt") or 0) < DAY_SECONDS:
         return False

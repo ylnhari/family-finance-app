@@ -32,3 +32,4 @@ main{padding-bottom:64px}.card{padding:22px 24px;margin-bottom:20px}.notice{padd
 @media(max-width:760px){#plan-root{padding:14px 12px}}
 .data-row .source{justify-self:start}
 .fold-actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.fold-actions button,.fold-actions .toggle{min-height:40px}.fold-actions [hidden]{display:none}#foldState{margin:0 0 12px}#foldState.negative{color:var(--fire-bad)}
+.fold-switch{display:inline-flex;margin-bottom:12px;min-height:40px}#foldActions[hidden]{display:none}

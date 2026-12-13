@@ -1380,11 +1380,31 @@ class FoldEndpointTests(unittest.TestCase):
         cls.httpd.server_close()
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
+    def test_records_load_and_save_with_fold_off_or_broken(self):
+        folder = os.path.join(self.tmp, "fold")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "status.json"), "w", encoding="utf-8") as f:
+            f.write("not json")
+        status, doc = _req("GET", self.base + "/api/data")
+        self.assertEqual(status, 200)
+        doc.setdefault("settings", {})["currency"] = "INR"
+        self.assertEqual(_put_data(self.base + "/api/data", doc)[0], 200)
+        self.assertFalse(_req("GET", self.base + "/api/fold/status")[1]["enabled"])
+
+    def test_app_runs_when_fold_support_is_missing(self):
+        real, self.srv.fold_sync = self.srv.fold_sync, None
+        try:
+            self.assertEqual(_req("GET", self.base + "/api/data")[0], 200)
+            self.assertEqual(_req("GET", self.base + "/api/fold/status")[0], 404)
+        finally:
+            self.srv.fold_sync = real
+
     def test_blank_install_is_not_connected(self):
         status, body = _req("GET", self.base + "/api/fold/status")
         self.assertEqual((status, body["connected"], body["daily"], body["lastSync"]), (200, False, False, None))
 
     def test_sync_without_sign_in_explains(self):
+        _req("POST", self.base + "/api/fold/enabled", {"enabled": True})
         status, body = _req("POST", self.base + "/api/fold/sync", {})
         self.assertEqual(status, 502)
         self.assertIn("Not signed in", body["error"])

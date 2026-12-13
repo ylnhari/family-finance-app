@@ -23,9 +23,10 @@
   <div id="plan-root"></div>
   <section id="fold" class="card" hidden>
     <div class="section-head"><div><p class="eyebrow">Fold</p><h2>Sync from Fold</h2></div></div>
+    <label class="toggle fold-switch"><input id="foldEnabled" type="checkbox"><span>Use Fold (optional)</span></label>
     <p class="hint">Pulls bank balances, investments and spending from Fold, read only, and keeps them on this computer. Synced data does not change your records or the plan above yet.</p>
     <p id="foldState" role="status"></p>
-    <div class="fold-actions">
+    <div id="foldActions" class="fold-actions">
       <button id="foldConnect" type="button">Connect Fold</button>
       <button id="foldSync" type="button">Sync from Fold</button>
       <label class="toggle"><input id="foldDaily" type="checkbox"><span>Refresh daily while the app is running</span></label>
