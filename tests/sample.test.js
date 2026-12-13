@@ -208,3 +208,14 @@ test("demo data carries FIRE settings for the planner page", () => {
   const fire = require("../samples/demo-finances.json").settings.fire;
   assert.ok(fire && fire.overrides.medicalReserve > 0 && fire.overrides.investmentReturn > 0);
 });
+
+test("sample: FIRE history is comparable with today's projection", () => {
+  const Fire = require("../public/fire-model.js");
+  const db = require("../samples/demo-finances.json");
+  assert.ok(db.fireHistory.length >= 2, "≥2 demo FIRE months");
+  const entry = Fire.fireHistoryEntry(Fire.computeFirePlan(db, db.settings.fire));
+  const comparison = Fire.compareFireHistory(db.fireHistory, entry);
+  assert.ok(comparison.previous.fiMonth);
+  assert.strictEqual(comparison.previous.model, entry.model);
+  assert.strictEqual(comparison.assumptionsChanged, false);
+});

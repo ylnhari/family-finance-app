@@ -1560,5 +1560,9 @@
         "Lifestyle": 4000
       }
     }
+  ],
+  "fireHistory": [
+    {"month": "2026-10", "model": 1, "assumptions": "[true,false,[[\"investmentReturn\",0.08],[\"medicalReserve\",1500000]]]", "status": "funded", "fiMonth": "2041-09", "target": 45249600, "netAssets": 681097, "liabilities": 5778903, "invested": 115160, "cashLeft": 28399, "inHand": 337840, "expenses": 134100},
+    {"month": "2026-11", "model": 1, "assumptions": "[true,false,[[\"investmentReturn\",0.08],[\"medicalReserve\",1500000]]]", "status": "funded", "fiMonth": "2041-08", "target": 46014600, "netAssets": 846097, "liabilities": 5723903, "invested": 115160, "cashLeft": 25899, "inHand": 337840, "expenses": 136600}
   ]
 }

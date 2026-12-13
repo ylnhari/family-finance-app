@@ -22,7 +22,7 @@ function migrate() {
   const d = { persons: [], locations: [], currency: "INR", locale: "en-IN", appName: "Family Finance" };
   for (const k in d) if (DB.settings[k] === undefined) DB.settings[k] = d[k];
   DB.income = DB.income || { persons: [] };
-  for (const k of ["expenses","monthlyInvestments","portfolio","gold","loans","goals","cards","documents","ledgers","snapshots"])
+  for (const k of ["expenses","monthlyInvestments","portfolio","gold","loans","goals","cards","documents","ledgers","snapshots","fireHistory"])
     DB[k] = Array.isArray(DB[k]) ? DB[k] : [];
   DB.settings.homeWidgets = normalizeHomeWidgets(DB.settings.homeWidgets);
   DB.settings.fire = FireModel.normalizeFireSettings(DB.settings.fire);
@@ -158,6 +158,7 @@ async function doSave() {
   try {
     if (!dataRevision) throw new Error("Data version unavailable; reload before saving");
     const snapRes = recordMonthlySnapshot(DB.snapshots, DB, new Date(), MAX_SNAPSHOTS);
+    DB.fireHistory = FireModel.recordFireHistory(DB).history;
     const payload = snapRes.appended ? { ...DB, snapshots: snapRes.snapshots } : DB;
     const r = await fetch("/api/data", {
       method: "PUT",
@@ -181,6 +182,10 @@ async function doSave() {
     setSaveStatus("error");
     toast("Save failed: " + e.message, true);
   }
+}
+/* Loan balances fall with time, so a new month needs a record even with no edit. */
+function saveIfFireHistoryMoved() {
+  if (FireModel.recordFireHistory(DB).changed) save();
 }
 function setSaveStatus(s) {
   const n = el("#saveStatus");
@@ -464,6 +469,7 @@ async function onInvestSynced() {
     await doSave();          // flush any pending/debounced local edits first
     await loadDB();          // re-fetch /api/data (server-owned liveSync rows included)
     render();
+    saveIfFireHistoryMoved();
     toast("Live investment values updated");
   } catch (e) {
     toast("Could not refresh live investment values: " + e.message, true);
@@ -736,7 +742,7 @@ function renderHomeWidget(id, totals) {
       else if (fire.summary.status === "bridge-shortfall") primary = "Bridge needs attention";
       else if (fire.summary.status === "not-reached") primary = "Beyond the 60-year horizon";
       else primary = "Review the projection";
-      secondary = hideValues ? "Target corpus hidden" : `Target corpus ${fmtMoney(fire.summary.targetCorpus)}`;
+      secondary = hideValues ? "Target corpus hidden" : `Target corpus ${fmtMoney(fire.summary.targetCorpus)}. ${FireModel.movementText(FireModel.compareFireHistory(DB.fireHistory, FireModel.fireHistoryEntry(fire)))}`;
     }
     return `<section class="home-widget home-fire" data-widget="fire">
       <div class="home-widget-head"><h2>FIRE</h2><span class="chip gray">Planner</span></div>
@@ -2977,7 +2983,7 @@ function wipeData() {
   confirmModal("Erase ALL data? A dated backup will remain in data/backups/.", () => {
     const name = DB.settings.appName;
     DB = { schemaVersion: 1, settings: { appName: name, currency: "INR", locale: "en-IN", persons: [], locations: [] },
-      income: { persons: [] }, expenses: [], monthlyInvestments: [], portfolio: [], gold: [], loans: [], goals: [], cards: [], documents: [], snapshots: [] };
+      income: { persons: [] }, expenses: [], monthlyInvestments: [], portfolio: [], gold: [], loans: [], goals: [], cards: [], documents: [], snapshots: [], fireHistory: [] };
     migrate(); save(true); render();
   });
 }
@@ -3016,6 +3022,7 @@ loadDB().then(() => {
   syncHideValuesBtn();
   const wanted = new URLSearchParams(location.search).get("page");
   if (wanted && Object.prototype.hasOwnProperty.call(PAGES, wanted)) navigate(wanted); else render();
+  saveIfFireHistoryMoved();
 }).catch(e => {
   el("#main").innerHTML = `<div class="panel"><div class="empty">Could not load data: ${esc(e.message)}<br>Is the server running via <code>python server.py</code>?</div></div>`;
 });

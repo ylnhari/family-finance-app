@@ -230,3 +230,10 @@ synthetic Host/Origin/Fetch Metadata rejection, same-origin and Rover proxy comp
 default-port parsing without binding port 80, and a bounded rejected-body drain. The search
 helper static route and pure matching cases are covered. No finance browser-rendering harness
 is installed in this project, so no rendered browser smoke check was performed.
+
+## FIRE planner: live link and monthly history (`fire.test.js`, `sample.test.js`)
+
+- App records (income, expenses, investments, balances, loans, goals) cannot be overridden on the FIRE page.
+- Today's target and the simulation share `corpusTarget`; bump `CORPUS_MODEL_VERSION` when it changes.
+- `fireHistory` keeps one row a month in the data file; the date movement is against the previous month.
+- Rising expenses push the date out. The demo history stays comparable with the demo projection.

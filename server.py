@@ -80,6 +80,7 @@ EMPTY_DATA = {
     "cards": [],
     "documents": [],
     "snapshots": [],
+    "fireHistory": [],
 }
 
 DATA_DIR = None  # set in main()

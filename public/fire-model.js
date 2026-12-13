@@ -59,7 +59,12 @@
     { group: "Assumptions", key: "schoolYears", label: "Years until education reserve is used", unit: "years", step: "1" },
     { group: "Assumptions", key: "accessAge", label: "Restricted-asset access age", unit: "years", step: "1" },
   ]);
-  const FIELD_KEYS = new Set(FIELD_META.map(field => field.key));
+  /* Read from the app's own records on every calculation; never typed here. */
+  const LIVE_KEYS = Object.freeze(["takeHome", "householdExpense", "goldSchemes", "cashInvestment", "payrollInvestment", "financialAssets", "ownCash", "extraReserves"]);
+  const FIELD_KEYS = new Set(FIELD_META.map(field => field.key).filter(key => !LIVE_KEYS.includes(key)));
+  /* Bump when corpusTarget changes, so history is not compared across formulas. */
+  const CORPUS_MODEL_VERSION = 1;
+  const HISTORY_LIMIT = 120;
   const finite = value => typeof value === "number" && Number.isFinite(value);
   const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj || {}, key);
   const clamp0 = value => Math.max(0, fm.num(value));
@@ -73,22 +78,10 @@
     if (own(src.overrides, "bufferFirst") && typeof src.overrides.bufferFirst === "boolean") {
       overrides.bufferFirst = src.overrides.bufferFirst;
     }
-    const loanOverrides = {};
-    if (src.loanOverrides && typeof src.loanOverrides === "object") {
-      for (const [id, values] of Object.entries(src.loanOverrides)) {
-        if (!id || !values || typeof values !== "object") continue;
-        const clean = {};
-        for (const key of ["balance", "rate", "emi"]) {
-          if (own(values, key) && finite(values[key]) && values[key] >= 0) clean[key] = values[key];
-        }
-        if (Object.keys(clean).length) loanOverrides[String(id)] = clean;
-      }
-    }
     return {
       includeGold: typeof src.includeGold === "boolean" ? src.includeGold : DEFAULT_TOGGLES.includeGold,
       includeRealEstate: typeof src.includeRealEstate === "boolean" ? src.includeRealEstate : DEFAULT_TOGGLES.includeRealEstate,
       overrides,
-      loanOverrides,
     };
   }
 
@@ -121,25 +114,10 @@
     return errors;
   }
 
-  function current(plan) {
-    const p = plan.inputs;
-    const debt = plan.loans.reduce((sum, loan) => sum + loan.balance, 0);
-    const emi = plan.loans.reduce((sum, loan) => sum + (loan.balance > 0 ? loan.emi : 0), 0);
-    const cash = Math.max(0, p.ownCash - p.protectedLiabilities);
-    const core = p.retirementMonthly * 12 / p.withdrawalRate;
-    const target = core + p.homeCost + p.schoolCost + p.collegeCost + p.medicalReserve + p.extraReserves + p.retirementMonthly * p.emergencyMonths;
-    return {
-      debt, emi, cash, core, target,
-      net: p.financialAssets + p.ownCash - p.protectedLiabilities - debt,
-      extra: p.takeHome - p.householdExpense - p.goldSchemes - p.cashInvestment - emi,
-      currentInvestment: p.payrollInvestment + p.cashInvestment,
-      afterLoanInvestment: p.payrollInvestment + p.takeHome - p.householdExpense - p.goldSchemes,
-      bufferGap: Math.max(0, p.workingEmergency - cash),
-      fundingGap: target - (p.financialAssets + cash - debt),
-    };
-  }
-
-  function targetAt(p, month) {
+  /* The only place the corpus formula lives: what must be funded at `month`
+     months from now (0 = today's money). Replace this to change the model, and
+     bump CORPUS_MODEL_VERSION. The "living" bucket also feeds the bridge check. */
+  function corpusTarget(p, month) {
     const years = month / 12;
     const remaining = Math.max(0, p.schoolYears - Math.floor(month / 12));
     const education = month < p.schoolYears * 12
@@ -156,6 +134,25 @@
       extra: p.extraReserves * special,
     };
     return { buckets, total: Object.values(buckets).reduce((a, b) => a + b, 0) };
+  }
+
+  function current(plan) {
+    const p = plan.inputs;
+    const debt = plan.loans.reduce((sum, loan) => sum + loan.balance, 0);
+    const emi = plan.loans.reduce((sum, loan) => sum + (loan.balance > 0 ? loan.emi : 0), 0);
+    const cash = Math.max(0, p.ownCash - p.protectedLiabilities);
+    const today = corpusTarget(p, 0);
+    const core = today.buckets.living;
+    const target = today.total;
+    return {
+      debt, emi, cash, core, target,
+      net: p.financialAssets + p.ownCash - p.protectedLiabilities - debt,
+      extra: p.takeHome - p.householdExpense - p.goldSchemes - p.cashInvestment - emi,
+      currentInvestment: p.payrollInvestment + p.cashInvestment,
+      afterLoanInvestment: p.payrollInvestment + p.takeHome - p.householdExpense - p.goldSchemes,
+      bufferGap: Math.max(0, p.workingEmergency - cash),
+      fundingGap: target - (p.financialAssets + cash - debt),
+    };
   }
 
   function simulate(plan, overrides) {
@@ -229,7 +226,7 @@
       educationPaid += educationOutflow;
       const available = portfolio - restricted;
       if (available < -0.01) { result = { status: "liquidity-deficit", deficitMonth: month, deficit: -available }; break; }
-      const target = targetAt(p, month);
+      const target = corpusTarget(p, month);
       const assets = portfolio + cash;
       const entry = { month, years: elapsedYears, age: p.currentAge + elapsedYears, income, spending, contribution, bufferContribution, debtPayment, debt: loanBalance, portfolio, restricted, cash, assets, target: target.total, buckets: target.buckets, educationPaid };
       if (month % 12 === 0 || month === payoffMonth || month === bufferMonth) history.push(entry);
@@ -286,6 +283,7 @@
   }
 
   function fieldValue(key, baseValue, source, detail, settings) {
+    if (LIVE_KEYS.includes(key)) return { key, baseValue, value: baseValue, source, detail, live: true };
     if (own(settings.overrides, key)) {
       return { key, baseValue, value: settings.overrides[key], source: "override", detail: "User override; reset to return to " + detail };
     }
@@ -296,7 +294,7 @@
     const doc = db || {};
     const settings = normalizeFireSettings(savedSettings || (doc.settings && doc.settings.fire));
     const opts = options || {};
-    const asOf = /^\d{4}-\d{2}-\d{2}$/.test(opts.asOf || "") ? opts.asOf : new Date().toISOString().slice(0, 10);
+    const asOf = /^\d{4}-\d{2}-\d{2}$/.test(opts.asOf || "") ? opts.asOf : today();
     const persons = (doc.income && Array.isArray(doc.income.persons)) ? doc.income.persons : [];
     const takeHome = persons.reduce((sum, person) => sum + fm.incomeTotalsForYear(latestSalaryYear(person)).inHand, 0);
     const groupMeta = (((doc.settings || {}).predefined || {}).expenseGroupMeta) || {};
@@ -399,24 +397,17 @@
       const id = String(loan.id || "loan-" + loans.length);
       const baseLoan = { balance: clamp0(state.balance), rate: clamp0(loan.annualRate), emi: clamp0(state.emi) };
       if (baseLoan.balance <= 0.01) continue;
-      const override = settings.loanOverrides[id] || {};
-      const mapped = {
-        id,
-        name: String(loan.name || "Loan"),
-        balance: own(override, "balance") ? override.balance : baseLoan.balance,
-        rate: own(override, "rate") ? override.rate : baseLoan.rate,
-        emi: own(override, "emi") ? override.emi : baseLoan.emi,
-      };
+      const mapped = { id, name: String(loan.name || "Loan"), ...baseLoan };
       loans.push(mapped);
-      loanFields.push({ id, name: mapped.name, base: baseLoan, values: mapped, overridden: { balance: own(override, "balance"), rate: own(override, "rate"), emi: own(override, "emi") } });
+      loanFields.push({ id, name: mapped.name, values: mapped });
     }
 
     const plan = { schemaVersion: 1, id: "family-finance-fire", asOf, isDemo: false, inputs, loans };
     const missing = [];
-    if (!(takeHome > 0) && !own(settings.overrides, "takeHome")) missing.push({ key: "income", label: "In-hand income", route: "income", required: true });
-    if (!(householdExpense > 0) && !own(settings.overrides, "householdExpense")) missing.push({ key: "expenses", label: "Recurring expenses", route: "expenses", required: true });
-    if (!(financialAssets + ownCash > 0) && !own(settings.overrides, "financialAssets") && !own(settings.overrides, "ownCash")) missing.push({ key: "assets", label: "Portfolio or gold", route: "portfolio", required: false });
-    if (!(cashInvestment + payrollInvestment > 0) && !own(settings.overrides, "cashInvestment") && !own(settings.overrides, "payrollInvestment")) missing.push({ key: "investing", label: "Monthly investments", route: "investments", required: false });
+    if (!(takeHome > 0)) missing.push({ key: "income", label: "In-hand income", route: "income", required: true });
+    if (!(householdExpense > 0)) missing.push({ key: "expenses", label: "Recurring expenses", route: "expenses", required: true });
+    if (!(financialAssets + ownCash > 0)) missing.push({ key: "assets", label: "Portfolio or gold", route: "portfolio", required: false });
+    if (!(cashInvestment + payrollInvestment > 0)) missing.push({ key: "investing", label: "Monthly investments", route: "investments", required: false });
     return {
       plan, fields, loanFields, goalItems, missing, settings,
       toggles: [
@@ -450,9 +441,106 @@
     };
   }
 
+  function today() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+
+  function addMonths(month, count) {
+    const [y, m] = month.split("-").map(Number);
+    const total = y * 12 + (m - 1) + count;
+    return `${Math.floor(total / 12)}-${String(total % 12 + 1).padStart(2, "0")}`;
+  }
+
+  function monthsBetween(from, to) {
+    const [a, b] = [from, to].map(value => value.split("-").map(Number));
+    return (b[0] - a[0]) * 12 + b[1] - a[1];
+  }
+
+  /* One month's record of a computed plan; null until a projection exists. */
+  function fireHistoryEntry(fire) {
+    if (!fire || !fire.ready) return null;
+    const month = fire.plan.asOf.slice(0, 7);
+    const result = fire.result;
+    const funded = result.status === "funded";
+    const round = value => Math.round(fm.num(value));
+    const overrides = fire.settings.overrides;
+    return {
+      month,
+      model: CORPUS_MODEL_VERSION,
+      assumptions: JSON.stringify([fire.settings.includeGold, fire.settings.includeRealEstate, Object.keys(overrides).sort().map(key => [key, overrides[key]])]),
+      status: result.status,
+      fiMonth: funded ? addMonths(month, result.month) : null,
+      target: round(fire.current.target),
+      netAssets: round(fire.current.net),
+      liabilities: round(fire.current.debt),
+      invested: round(fire.current.currentInvestment),
+      cashLeft: round(fire.current.extra),
+      inHand: round(fire.plan.inputs.takeHome),
+      expenses: round(fire.plan.inputs.householdExpense),
+    };
+  }
+
+  function cleanHistory(history) {
+    const byMonth = new Map();
+    for (const row of (Array.isArray(history) ? history : [])) {
+      if (row && /^\d{4}-\d{2}$/.test(row.month || "")) byMonth.set(row.month, row);
+    }
+    return [...byMonth.values()].sort((a, b) => a.month.localeCompare(b.month)).slice(-HISTORY_LIMIT);
+  }
+
+  /* The current month's row follows the latest app data; earlier rows are kept. */
+  function recordFireHistory(db, options) {
+    const history = cleanHistory(db && db.fireHistory);
+    const entry = fireHistoryEntry(computeFirePlan(db, db && db.settings && db.settings.fire, options));
+    if (!entry || JSON.stringify(history.find(row => row.month === entry.month)) === JSON.stringify(entry)) {
+      return { history, changed: false };
+    }
+    return { history: cleanHistory([...history, entry]), changed: true };
+  }
+
+  /* How the FIRE date moved against the last recorded month before this one.
+     months > 0 means later. */
+  function compareFireHistory(history, entry) {
+    if (!entry) return null;
+    const previous = cleanHistory(history).filter(row => row.month < entry.month).pop();
+    if (!previous) return { state: "first", months: 0, previous: null, changes: null, assumptionsChanged: false };
+    const changes = {};
+    for (const key of ["liabilities", "invested", "cashLeft", "expenses", "netAssets", "target"]) {
+      changes[key] = fm.num(entry[key]) - fm.num(previous[key]);
+    }
+    let state;
+    let months = 0;
+    if (previous.model !== entry.model) state = "model";
+    else if (previous.fiMonth && entry.fiMonth) {
+      months = monthsBetween(previous.fiMonth, entry.fiMonth);
+      state = months < 0 ? "sooner" : months > 0 ? "later" : "same";
+    } else state = previous.fiMonth ? "lost" : entry.fiMonth ? "gained" : "none";
+    return { state, months, previous, changes, assumptionsChanged: previous.assumptions !== entry.assumptions };
+  }
+
+  function movementText(comparison) {
+    if (!comparison) return "";
+    if (comparison.state === "first") return "First month recorded; movement shows from next month.";
+    const since = comparison.previous.month;
+    const count = Math.abs(comparison.months);
+    const span = `${count} ${count === 1 ? "month" : "months"}`;
+    const text = {
+      sooner: `FIRE date moved ${span} sooner since ${since}.`,
+      later: `FIRE date moved ${span} later since ${since}.`,
+      same: `FIRE date unchanged since ${since}.`,
+      lost: `There was a FIRE date in ${since}; there is none now.`,
+      gained: `A FIRE date exists now; there was none in ${since}.`,
+      none: `No FIRE date now or in ${since}.`,
+      model: `The calculation changed since ${since}, so the dates are not compared.`,
+    }[comparison.state];
+    return comparison.assumptionsChanged && comparison.state !== "model" ? text + " Your assumptions also changed." : text;
+  }
+
   const api = {
+    CORPUS_MODEL_VERSION, LIVE_KEYS, corpusTarget, fireHistoryEntry, recordFireHistory, compareFireHistory, movementText, addMonths,
     MAX_MONTHS, DEFAULT_TOGGLES, DEFAULT_ASSUMPTIONS, FIELD_META,
-    normalizeFireSettings, validate, current, targetAt, simulate, scenarios,
+    normalizeFireSettings, validate, current, simulate, scenarios,
     ageAt, isRealEstate, isLiquidity, goalReserve, buildFirePlan, computeFirePlan,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;

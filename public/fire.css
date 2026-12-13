@@ -271,3 +271,4 @@ main{padding-bottom:64px}.card{padding:22px 24px;margin-bottom:20px}.notice{padd
 @media(max-width:620px){.journey-hero{height:672px;min-height:672px;margin-top:0;border-radius:16px}}
 @media(min-width:621px){.fire-topbar{padding-top:14px;padding-bottom:12px}.fire-topbar h1+p{display:none}.journey-hero{height:clamp(560px,calc(100vh - 100px),700px);min-height:560px}}
 .journey-hero{margin-bottom:20px}
+.movement-headline{font-size:18px;font-weight:700;margin:0 0 10px}.movement-headline.good{color:var(--fire-accent)}.movement-headline.watch{color:var(--fire-watch)}.movement-changes{display:flex;flex-wrap:wrap;gap:6px 20px;margin:0 0 14px;color:var(--fire-muted);font-size:12px}.field input[readonly]{color:var(--fire-muted)}
