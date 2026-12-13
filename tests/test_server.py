@@ -1363,5 +1363,42 @@ class OAuthAndSyncTests(unittest.TestCase):
         self.assertIn("requirements-invest.txt", body["error"])
 
 
+class FoldEndpointTests(unittest.TestCase):
+    """The HTTP surface only; the sync itself is covered in test_fold_sync.py."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="fft-fold-http-")
+        cls.srv, cls.httpd, cls.thread = _boot_inprocess_server(cls.tmp, _free_port())
+        cls.base = "http://127.0.0.1:%d" % cls.httpd.server_address[1]
+        cls.srv.fold_sync.DATA_DIR = cls.tmp
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.fold_sync.DATA_DIR = None
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_blank_install_is_not_connected(self):
+        status, body = _req("GET", self.base + "/api/fold/status")
+        self.assertEqual((status, body["connected"], body["daily"], body["lastSync"]), (200, False, False, None))
+
+    def test_sync_without_sign_in_explains(self):
+        status, body = _req("POST", self.base + "/api/fold/sync", {})
+        self.assertEqual(status, 502)
+        self.assertIn("Not signed in", body["error"])
+
+    def test_cross_origin_post_is_rejected(self):
+        status, _ = _req("POST", self.base + "/api/fold/disconnect", {},
+                         headers={"Origin": "http://example.invalid"})
+        self.assertEqual(status, 403)
+
+    def test_callback_with_unknown_state_fails_closed(self):
+        status, location = _req_no_redirect(self.base + "/auth/fold/callback?code=x&state=y")[:2]
+        self.assertEqual(status, 302)
+        self.assertIn("fold=failed", location)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -101,6 +101,17 @@ Export / Import in Settings). To let someone else use the app, just give them th
 - **Backups** — automatic daily snapshot on the first save of each day (last 14 kept) **plus** manual "Backup now", one-click restore (with pre-restore safety snapshot) and per-backup download/delete in Settings
 - **Dropdowns everywhere** — banks, card types, networks, instruments, asset classes, goal types, lenders, locations, people: pick a predefined value, save a new one for reuse, or type a one-time custom value
 
+## Sync from Fold (optional)
+
+The FIRE page (`/fire`) can pull balances, investments and spending from your
+[Fold](https://fold.money/mcp) account, read only. Choose **Connect Fold** and sign in on Fold's
+own page with your phone number and the code Fold texts you; the app never sees either. Then use
+**Sync from Fold**, or tick the daily refresh (it runs while the app is running).
+
+Tokens and synced data stay in `data/fold/`, which is git-ignored. Nothing from your records is
+sent to Fold. Synced data is stored beside your records and does not change them yet. Fold MCP
+needs a Fold plan that includes it, is a beta, and has [its own terms](https://fold.money/mcp).
+
 ## Live Investments
 
 A second dashboard, at **http://127.0.0.1:8765/invest**, consolidates a personal

@@ -10,6 +10,9 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **Sync from Fold** on the FIRE page: sign in on Fold's own page, then pull balances, investments and
+  spending with read-only tools, on demand or daily. Tokens and data stay in the gitignored data folder.
+  Your records are not changed yet. Needs a Fold plan that includes Fold MCP.
 - FIRE planner page at `/fire`: sidebar entry, home card (shown or hidden from Customize), a 3D
   journey with a static fallback, inputs read from the app's own records, and saved overrides for
   every assumption.

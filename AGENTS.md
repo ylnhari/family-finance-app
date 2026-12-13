@@ -21,6 +21,8 @@ config.py               # Investments module config: ports.json port lookup + .e
                        #   (repo .env, then ../.env; FF_NO_DOTENV=1 disables, used by tests)
 invest_api.py           # /api/invest/* route handlers + broker OAuth callback handlers
 invest_cli.py           # CLI: import / ipo / wint subcommands (holdings CSV, IPO tracker, Wint xlsx)
+fold_sync.py            # Optional read-only pull from the Fold MCP server (OAuth + PKCE, stdlib);
+                       #   tokens and snapshot under data/fold/, never writes finances.json
 daily_brief.py          # Optional: daily portfolio/IPO summary pushed to phone via ntfy.sh
 refresh_tokens.py       # Optional: unattended morning broker token refresh (TOTP 2FA)
 investlib/              # Investments package: brokers.py, analysis.py, ipo.py, ipo_fetch.py,

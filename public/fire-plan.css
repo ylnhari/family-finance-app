@@ -167,3 +167,6 @@
 .fp-root h1 { font-size: clamp(30px, 3.2vw, 44px); }
 .fp-root .fp-intro > .fp-badge { max-width: 100%; white-space: normal; }
 .fp-root { --other: #c99bb4; }
+.fp-root .fp-monthly { overflow-x: auto; }
+.fp-root .fp-monthly table { width: 100%; min-width: 0; border-collapse: collapse; font-size: 12px; }
+.fp-root .fp-monthly th, .fp-root .fp-monthly td { text-align: left; padding: 6px 4px; overflow-wrap: normal; }

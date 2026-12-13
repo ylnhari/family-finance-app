@@ -30,6 +30,7 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs, unquote
 
 import config as invest_config  # side effect: loads .env (GEMINI_API_KEY, broker keys)
+import fold_sync
 import invest_api
 from atomic_write import atomic_write_json
 from investlib import bridge as invest_bridge
@@ -824,6 +825,40 @@ class Handler(BaseHTTPRequestHandler):
         _, status, payload = result
         self._send(status, payload)
 
+    def _fold_callback(self, query):
+        """Where Fold sends the browser back after the person signs in."""
+        first = lambda key: (query.get(key) or [""])[0]
+        outcome = "connected"
+        try:
+            fold_sync.finish_sign_in(first("code"), first("state"))
+        except fold_sync.FoldError:
+            outcome = "failed"
+        self.send_response(302)
+        self.send_header("Location", "/fire?fold=" + outcome + "#fold")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _fold_post(self, path):
+        try:
+            body = json.loads(self._body().decode("utf-8") or "{}")
+            if not isinstance(body, dict):
+                raise ValueError
+        except ValueError:
+            return self._err(400, "Invalid JSON")
+        try:
+            if path == "/api/fold/connect":
+                redirect = "http://127.0.0.1:%d/auth/fold/callback" % self.server.server_port
+                return self._send(200, {"url": fold_sync.start_sign_in(redirect)})
+            if path == "/api/fold/sync":
+                return self._send(200, fold_sync.sync())
+            if path == "/api/fold/daily":
+                return self._send(200, fold_sync.set_daily(body.get("enabled") is True))
+            if path == "/api/fold/disconnect":
+                return self._send(200, fold_sync.disconnect())
+        except fold_sync.FoldError as e:
+            return self._err(502, str(e))
+        return self._err(404, "Not found")
+
     def do_GET(self):
         if not self._require_loopback_host():
             return
@@ -833,6 +868,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._serve_file(os.path.join(PUBLIC_DIR, "invest.html"))
         if path == "/fire":
             return self._serve_file(os.path.join(PUBLIC_DIR, "fire.html"))
+        if path == "/auth/fold/callback":
+            return self._fold_callback(parse_qs(parsed.query))
+        if path == "/api/fold/status":
+            return self._send(200, fold_sync.status())
+        if path == "/api/fold/shape":
+            return self._send(200, fold_sync.shape_report())
         if path.startswith("/api/invest/") or path.startswith("/auth/"):
             return self._invest(invest_api.handle_get(path, parse_qs(parsed.query)))
         if path == "/api/ping":
@@ -970,6 +1011,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self._require_same_origin_write():
             return
         parsed = urlparse(self.path)
+        if parsed.path.startswith("/api/fold/"):
+            return self._fold_post(parsed.path)
         if parsed.path.startswith("/api/invest/"):
             return self._invest(invest_api.handle_post(parsed.path, self._body()))
         if parsed.path == "/api/backup":
@@ -1209,6 +1252,7 @@ def main():
         invest_config.IMPORTS_DIR = Path(DATA_DIR) / "imports"
     if args.demo:
         ensure_demo_invest_data()
+    fold_sync.DATA_DIR = DATA_DIR
 
     port = args.port if args.port is not None else get_registered_port()
     if port is None:
@@ -1250,6 +1294,7 @@ def main():
         for ip in _lan_ipv4s():
             print("     • http://%s:%d" % (ip, port))
     print("=" * 52)
+    fold_sync.start_daily_thread()
     if not args.no_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:

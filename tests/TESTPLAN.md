@@ -231,6 +231,14 @@ default-port parsing without binding port 80, and a bounded rejected-body drain.
 helper static route and pure matching cases are covered. No finance browser-rendering harness
 is installed in this project, so no rendered browser smoke check was performed.
 
+## Fold sync (`test_fold_sync.py`, `test_server.py`)
+
+- Sign-in uses PKCE and a one-time state; a wrong or reused state is refused.
+- Only the listed `get_`/`list_` tools are called, even when the server offers write tools.
+- The field-name report holds no values. Disconnect removes tokens and synced data.
+- All against a fake server on loopback; tests never contact Fold. There is deliberately no demo
+  Fold data: the demo shows the not-connected state.
+
 ## FIRE planner: live link and monthly history (`fire.test.js`, `sample.test.js`)
 
 - App records (income, expenses, investments, balances, loans, goals) cannot be overridden on the FIRE page.
