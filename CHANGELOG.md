@@ -10,7 +10,7 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
-- **Sync from Fold (not working yet: Fold refuses this client's registration with HTTP 403)** on the FIRE page: sign in on Fold's own page, then pull balances, investments and
+- **Import a saved Fold snapshot into the portfolio without double counting. Sync from Fold (not working yet: Fold refuses this client's registration with HTTP 403)** on the FIRE page: sign in on Fold's own page, then pull balances, investments and
   spending with read-only tools, on demand or daily. Tokens and data stay in the gitignored data folder.
   Your records are not changed yet. Needs a Fold plan that includes Fold MCP.
 - FIRE planner page at `/fire`: sidebar entry, home card (shown or hidden from Customize), a 3D

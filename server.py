@@ -32,8 +32,9 @@ from urllib.parse import urlparse, parse_qs, unquote
 import config as invest_config  # side effect: loads .env (GEMINI_API_KEY, broker keys)
 try:
     import fold_sync  # optional add-on: the app runs the same without it
+    import fold_import
 except ImportError:
-    fold_sync = None
+    fold_sync = fold_import = None
 import invest_api
 from atomic_write import atomic_write_json
 from investlib import bridge as invest_bridge
@@ -841,6 +842,31 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
+    def _fold_import(self):
+        """Merge <data-dir>/fold/import.json into the portfolio through the normal save path."""
+        if not fold_sync.status()["enabled"]:
+            return self._err(400, "Fold is turned off.")
+        try:
+            with open(os.path.join(DATA_DIR, "fold", "import.json"), encoding="utf-8") as f:
+                snapshot = json.load(f)
+        except (OSError, ValueError):
+            return self._err(404, "There is no readable Fold snapshot to import.")
+        with file_lock(data_file()):
+            doc = _read_data_unlocked()
+            try:
+                view = invest_bridge.inject_live_rows(json.loads(json.dumps(doc)))
+            except Exception:
+                # Without the broker rows, shares could be counted twice.
+                return self._err(409, "Synced broker holdings could not be read; nothing was imported.")
+            try:
+                report = fold_import.merge(doc, view, snapshot)
+            except fold_import.SnapshotError as e:
+                return self._err(400, str(e))
+            if report["added"] or report["updated"]:
+                make_backup("prefold")
+                atomic_write_json(data_file(), doc)
+        return self._send(200, report)
+
     def _fold_post(self, path):
         try:
             body = json.loads(self._body().decode("utf-8") or "{}")
@@ -848,6 +874,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
         except ValueError:
             return self._err(400, "Invalid JSON")
+        if path == "/api/fold/import":
+            return self._fold_import()
         try:
             if path == "/api/fold/enabled":
                 return self._send(200, fold_sync.set_enabled(body.get("enabled") is True))

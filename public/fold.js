@@ -20,6 +20,7 @@
     el("foldEnabled").checked=state.enabled;
     el("foldEnabled").disabled=busy;
     el("foldActions").hidden=!state.enabled;
+    el("foldImport").hidden=!state.enabled;
     if(!state.enabled){el("foldState").textContent=notice||"Fold is off. The app works fully without it.";el("foldState").className=notice?"negative":"";return;}
     const problem=notice||state.lastError||"";
     el("foldState").textContent=busy?"Working…":problem||describe();
@@ -42,6 +43,12 @@
     try{await refresh();}catch(error){paint();}
   }
   el("foldEnabled").onchange=()=>{const enabled=el("foldEnabled").checked;act(()=>call("/api/fold/enabled",{enabled}));};
+  el("foldImportRun").onclick=async()=>{
+    try{
+      const done=await call("/api/fold/import",{});
+      el("foldImportState").textContent=`Added ${done.added.length}, updated ${done.updated.length}, unchanged ${done.unchanged.length}, skipped ${done.skipped.length}. Reload the page to refresh the plan.`;
+    }catch(error){el("foldImportState").textContent=error.message;}
+  };
   el("foldConnect").onclick=()=>act(async()=>{
     const {url}=await call("/api/fold/connect",{});
     (window.top||window).location.assign(url);

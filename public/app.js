@@ -1958,7 +1958,8 @@ PAGES.portfolio = () => {
               <button class="icon-btn danger" onclick="delHolding(${i})">✕</button></td>`;
       const dupChip = dupIds.has(p.id)
         ? ` <span class="chip amber" title="Nearly the same value as a synced account — see the note at the top of this page">possible duplicate</span>` : "";
-      return `<tr><td><b>${esc(p.category)}</b>${dupChip}${p.notes ? `<div class="small muted">${esc(p.notes)}</div>` : ""}</td>
+      const foldChip = p.source === "fold" ? ` <span class="chip gray">from Fold</span>` : "";
+      return `<tr><td><b>${esc(p.category)}</b>${foldChip}${dupChip}${p.notes ? `<div class="small muted">${esc(p.notes)}</div>` : ""}</td>
           <td><span class="chip gray">${esc(p.subCategory || "—")}</span></td>
           ${invCell}
           ${curCell}

@@ -23,6 +23,7 @@ invest_api.py           # /api/invest/* route handlers + broker OAuth callback h
 invest_cli.py           # CLI: import / ipo / wint subcommands (holdings CSV, IPO tracker, Wint xlsx)
 fold_sync.py            # Optional read-only pull from the Fold MCP server (OAuth + PKCE, stdlib);
                        #   tokens and snapshot under data/fold/, never writes finances.json
+fold_import.py         # Optional: merge data/fold/import.json into the portfolio (source "fold")
 daily_brief.py          # Optional: daily portfolio/IPO summary pushed to phone via ntfy.sh
 refresh_tokens.py       # Optional: unattended morning broker token refresh (TOTP 2FA)
 investlib/              # Investments package: brokers.py, analysis.py, ipo.py, ipo_fetch.py,

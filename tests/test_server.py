@@ -1399,6 +1399,21 @@ class FoldEndpointTests(unittest.TestCase):
         finally:
             self.srv.fold_sync = real
 
+    def test_import_refuses_when_off_and_adds_rows_when_on(self):
+        folder = os.path.join(self.tmp, "fold")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "import.json"), "w", encoding="utf-8") as f:
+            json.dump({"asOf": "2030-01-31", "owner": "Asha", "items": [
+                {"id": "b1", "kind": "bank", "label": "Demo Bank", "value": 10}]}, f)
+        _req("POST", self.base + "/api/fold/enabled", {"enabled": False})
+        self.assertEqual(_req("POST", self.base + "/api/fold/import", {})[0], 400)
+        _req("POST", self.base + "/api/fold/enabled", {"enabled": True})
+        status, report = _req("POST", self.base + "/api/fold/import", {})
+        self.assertEqual((status, len(report["added"])), (200, 1))
+        rows = _req("GET", self.base + "/api/data")[1]["portfolio"]
+        self.assertEqual([r["source"] for r in rows if r["category"] == "Demo Bank"], ["fold"])
+        _req("POST", self.base + "/api/fold/enabled", {"enabled": False})
+
     def test_blank_install_is_not_connected(self):
         status, body = _req("GET", self.base + "/api/fold/status")
         self.assertEqual((status, body["connected"], body["daily"], body["lastSync"]), (200, False, False, None))

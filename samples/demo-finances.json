@@ -781,7 +781,8 @@
       "maturityAge": 0,
       "maturityMonths": 0,
       "notes": "demo of the double-count warning: mirrors the synced demo Kite account"
-    }
+    },
+    {"id": "pf-fold", "category": "Demo Bank savings", "subCategory": "Liquidity", "owner": "Priya", "invested": 25000, "currentValue": 25000, "maturityAge": 0, "maturityMonths": 0, "source": "fold", "foldKey": "fold:bank:demo", "foldValue": 25000, "notes": "From Fold, as of 2026-06-01"}
   ],
   "gold": [
     {

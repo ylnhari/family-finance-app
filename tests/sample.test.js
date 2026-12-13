@@ -219,3 +219,8 @@ test("sample: FIRE history is comparable with today's projection", () => {
   assert.strictEqual(comparison.previous.model, entry.model);
   assert.strictEqual(comparison.assumptionsChanged, false);
 });
+
+test("demo data shows a row imported from Fold", () => {
+  const demo = require("../samples/demo-finances.json");
+  assert.ok(demo.portfolio.some(row => row.source === "fold" && row.foldKey));
+});
