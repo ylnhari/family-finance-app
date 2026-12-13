@@ -830,6 +830,8 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         if path == "/invest":
             return self._serve_file(os.path.join(PUBLIC_DIR, "invest.html"))
+        if path == "/fire":
+            return self._serve_file(os.path.join(PUBLIC_DIR, "fire.html"))
         if path.startswith("/api/invest/") or path.startswith("/auth/"):
             return self._invest(invest_api.handle_get(path, parse_qs(parsed.query)))
         if path == "/api/ping":

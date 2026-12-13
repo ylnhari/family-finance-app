@@ -616,6 +616,12 @@ class ServerTests(unittest.TestCase):
 
     # ---- investments module ------------------------------------------------
 
+    def test_fire_page_serves_html(self):
+        st, body, ctype = _raw("GET", self.base + "/fire")
+        self.assertEqual(st, 200)
+        self.assertIn("text/html", ctype)
+        self.assertIn(b"fire-model.js", body)
+
     def test_invest_page_serves_html(self):
         st, body, ctype = _raw("GET", self.base + "/invest")
         self.assertEqual(st, 200)

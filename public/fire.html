@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Family Finance — FIRE planner</title>
+<script>
+(function(){if(new URLSearchParams(location.search).get("embed")==="1"||self!==top)document.documentElement.dataset.embed="1";}());
+</script>
+<script src="theme.js"></script>
+<link rel="stylesheet" href="fire.css">
+</head>
+<body>
+<header class="fire-topbar">
+  <div><p class="eyebrow">Family Finance</p><h1>FIRE planner</h1><p>One projection, sourced from the records you already maintain.</p></div>
+  <div class="top-actions"><button id="hideToggle" class="quiet" type="button">Hide values</button><button id="themeToggle" class="quiet" type="button">Theme</button></div>
+</header>
+<main>
+  <section id="missing" class="notice" hidden></section>
+<article class="journey-hero" id="journey-hero" data-scene="loading" aria-labelledby="journey-title">
+<canvas id="journey-canvas" aria-label="Interactive 3D projection from today to the modeled FIRE date"></canvas>
+<div id="journey-fallback" class="journey-fallback" hidden aria-label="Static projection illustration">
+<svg viewBox="0 0 1200 720" role="img" aria-labelledby="fallback-title"><title id="fallback-title">A luminous financial terrain rising from today to a glowing FIRE portal</title><defs><linearGradient id="fallback-path" x1="0" y1="1" x2="1" y2="0"><stop style="stop-color:var(--stage-h157c83)"/><stop offset=".55" style="stop-color:var(--stage-h53e0bd)"/><stop offset="1" style="stop-color:var(--stage-hd7ff89)"/></linearGradient><linearGradient id="fallback-land" x1="0" y1="1" x2=".7" y2="0"><stop style="stop-color:var(--stage-h092638)"/><stop offset=".55" style="stop-color:var(--stage-h0c655f)"/><stop offset="1" style="stop-color:var(--stage-h7de7a9)"/></linearGradient><radialGradient id="fallback-glow"><stop style="stop-color:var(--stage-he4ffc2)" stop-opacity=".92"/><stop offset=".32" style="stop-color:var(--stage-h76f4cb)" stop-opacity=".4"/><stop offset="1" style="stop-color:var(--stage-h53e0bd)" stop-opacity="0"/></radialGradient><linearGradient id="fallback-beam" x1="0" y1="1" x2="0" y2="0"><stop style="stop-color:var(--stage-hd8ff88)" stop-opacity="0"/><stop offset=".5" style="stop-color:var(--stage-hd8ff88)" stop-opacity=".22"/><stop offset="1" style="stop-color:var(--stage-hd8ff88)" stop-opacity="0"/></linearGradient></defs><g fill="none"><path class="fallback-grid" d="M30 650H1170M76 590H1124M122 530H1078M168 470H1032M214 410H986M260 350H940M306 290H894"/><path class="fallback-grid perspective" d="M30 690 505 238M250 690 548 238M470 690 585 238M690 690 625 238M910 690 665 238M1130 690 705 238"/></g><path class="fallback-terrain" fill="url(#fallback-land)" d="M55 631 154 603 238 616 318 548 391 574 482 475 564 520 650 398 730 450 812 304 900 352 1000 190 1085 270 1128 560 55 680Z"/><path class="fallback-ridge" fill="none" stroke="url(#fallback-path)" d="M55 631 154 603 238 616 318 548 391 574 482 475 564 520 650 398 730 450 812 304 900 352 1000 190 1085 270"/><g class="fallback-columns"><path d="M238 616V540h28v69z"/><path d="M391 574V462h28v96z"/><path d="M564 520V365h28v131z"/><path d="M730 450V258h28v170z"/><path d="M900 352V112h28v217z"/></g><path class="fallback-beam" fill="url(#fallback-beam)" d="M920 500 1018 500 1075 0 860 0Z"/><circle class="fallback-halo" cx="965" cy="170" r="220" fill="url(#fallback-glow)"/><g class="fallback-summit" fill="none"><circle cx="965" cy="170" r="112"/><circle cx="965" cy="170" r="82"/><circle cx="965" cy="170" r="18"/></g><g class="fallback-orbit"><circle cx="848" cy="126" r="5"/><circle cx="1060" cy="92" r="4"/><circle cx="1091" cy="210" r="6"/><circle cx="868" cy="250" r="4"/></g><g class="fallback-traveller"><path d="M65 620C135 606 185 594 238 564"/><circle cx="238" cy="564" r="24"/><circle cx="238" cy="564" r="8"/></g></svg>
+</div>
+<div id="journey-labels" class="scene-labels" aria-label="Projected journey milestones"></div>
+<div class="journey-vignette" aria-hidden="true"></div>
+<div class="journey-head"><div><p class="eyebrow glow">YOUR PATH TO FINANCIAL CHOICE</p><span id="journey-mode" class="scene-mode">Preparing 3D journey…</span></div><div class="asof hero-asof"><span>AS OF</span><strong id="asof"></strong><small>From your app records</small></div></div>
+<div class="journey-copy"><p class="journey-overline">YOUR FIRE NUMBER · TODAY'S MONEY</p><h1 id="journey-title"><span id="hero-fire-number">—</span></h1><div class="time-lockup"><strong id="hero-years">—</strong><span>years to FIRE</span></div><div class="hero-outcome"><span id="hero-age"></span><span id="hero-date"></span></div><p id="overview-intro" class="journey-intro"></p><p class="hero-note" id="hero-note"></p></div>
+<div class="journey-metrics" aria-live="polite"><div><span>Journey year</span><strong id="journey-year">Today</strong></div><div><span>Age</span><strong id="journey-age">—</strong></div><div><span>Modeled assets</span><strong id="journey-assets">—</strong></div><div><span>Goal at this point</span><strong id="journey-target">—</strong></div><div><span>Funded</span><strong id="journey-funded">—</strong></div><div><span>Debt remaining</span><strong id="journey-debt">—</strong></div></div>
+<div class="journey-dock"><div id="journey-milestones" class="journey-milestones" aria-label="Journey milestones"></div><div class="journey-controls"><button id="journey-play" class="journey-play" type="button" aria-pressed="false"><span class="play-symbol" aria-hidden="true">▶</span><span class="play-label">Play the journey</span></button><label for="journey-scrubber">Travel through the plan <output id="journey-progress">Today</output></label><input id="journey-scrubber" type="range" min="0" max="1000" step="1" value="0" aria-label="Journey year"></div></div>
+</article>
+  <div id="stageHidden" class="stage-hidden" hidden>Journey hidden while values are hidden.</div>
+  <section id="summary" class="summary-grid" aria-live="polite"></section>
+  <section class="card">
+    <div class="section-head"><div><p class="eyebrow">Inputs</p><h2>App data and assumptions</h2></div><button id="reset" type="button">Reset to app data</button></div>
+    <p class="hint">Every value shows its source. Editing a value creates an override in app settings.</p>
+    <div id="toggles" class="toggle-row"></div>
+    <div id="inputGroups"></div>
+  </section>
+  <section id="loansCard" class="card" hidden><div class="section-head"><div><p class="eyebrow">Debt</p><h2>Active loans</h2></div></div><div id="loans"></div></section>
+  <section id="goalsCard" class="card" hidden><div class="section-head"><div><p class="eyebrow">Reserves</p><h2>Open goals included</h2></div></div><div id="goals"></div></section>
+  <section class="card"><div class="section-head"><div><p class="eyebrow">Projection</p><h2>Annual checkpoints</h2></div></div><div id="projection"></div></section>
+</main>
+<script src="finance-math.js"></script>
+<script src="fire-model.js"></script>
+<script src="fire-scene.js"></script>
+<script src="fire.js"></script>
+</body>
+</html>

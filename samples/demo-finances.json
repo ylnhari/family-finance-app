@@ -1,6 +1,7 @@
 {
   "schemaVersion": 1,
   "settings": {
+    "fire": {"includeGold": true, "includeRealEstate": false, "overrides": {"medicalReserve": 1500000, "investmentReturn": 0.08}},
     "appName": "Sharma Family Finance",
     "currency": "INR",
     "locale": "en-IN",

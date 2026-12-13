@@ -19,6 +19,7 @@
       <button data-page="investments"><span class="ni">&#10548;</span>Monthly Investments</button>
       <button data-page="portfolio"><span class="ni">&#9670;</span>Portfolio</button>
       <button data-page="live"><span class="ni">&#128200;</span>Live Investments</button>
+      <button data-page="fire"><span class="ni">&#128293;</span>FIRE</button>
       <button data-page="loans"><span class="ni">&#9878;</span>Loans</button>
       <button data-page="lending"><span class="ni">&#8644;</span>Lending</button>
       <button data-page="goals"><span class="ni">&#9873;</span>Goals</button>
@@ -41,12 +42,16 @@
   <div id="liveHost" class="live-host" hidden>
     <iframe id="liveFrame" class="live-frame" title="Live Investments" src="about:blank"></iframe>
   </div>
+  <div id="fireHost" class="live-host" hidden>
+    <iframe id="fireFrame" class="live-frame" title="FIRE planner" src="about:blank"></iframe>
+  </div>
 </div>
 <div id="modalRoot"></div>
 <div id="toastRoot"></div>
 <script src="finance-math.js"></script>
 <script src="filter-utils.js"></script>
 <script src="insights.js"></script>
+<script src="fire-model.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

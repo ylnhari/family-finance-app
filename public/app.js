@@ -25,6 +25,7 @@ function migrate() {
   for (const k of ["expenses","monthlyInvestments","portfolio","gold","loans","goals","cards","documents","ledgers","snapshots"])
     DB[k] = Array.isArray(DB[k]) ? DB[k] : [];
   DB.settings.homeWidgets = normalizeHomeWidgets(DB.settings.homeWidgets);
+  DB.settings.fire = FireModel.normalizeFireSettings(DB.settings.fire);
 
   /* ---- predefined value lists (seeded once from existing data) ---- */
   DB.settings.predefined = DB.settings.predefined || {};
@@ -405,6 +406,7 @@ const PAGES = {};
    and in-page state, per the spec's "persistent iframe" requirement. PAGES.live is kept
    as a router entry for consistency/discoverability even though render() special-cases it. */
 PAGES.live = () => "";
+PAGES.fire = () => "";
 function navigate(page) {
   currentPage = page;
   if (typeof _pageLimits === "object") _pageLimits = {};  // fresh "show more" limits per page visit
@@ -413,12 +415,20 @@ function navigate(page) {
 }
 function render() {
   const isLive = currentPage === "live";
-  const main = el("#main"), liveHost = el("#liveHost");
+  const isFire = currentPage === "fire";
+  const main = el("#main"), liveHost = el("#liveHost"), fireHost = el("#fireHost");
   if (liveHost) liveHost.hidden = !isLive;
-  if (main) main.hidden = isLive;
+  if (fireHost) fireHost.hidden = !isFire;
+  if (main) main.hidden = isLive || isFire;
   if (isLive) {
     const frame = el("#liveFrame");
     if (frame && frame.getAttribute("src") === "about:blank") frame.src = "/invest?embed=1";
+    return;
+  }
+  if (isFire) {
+    const frame = el("#fireFrame");
+    if (frame && frame.getAttribute("src") === "about:blank") frame.src = "/fire?embed=1";
+    else if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: "fire-data", db: DB, hideValues }, location.origin);
     return;
   }
   main.innerHTML = PAGES[currentPage] ? PAGES[currentPage]() : "<p>Unknown page</p>";
@@ -431,8 +441,22 @@ function render() {
    same idea as the gold-price auto-fetch refreshing just that one value. ---- */
 window.addEventListener("message", e => {
   if (e.origin !== location.origin) return;
-  if (!e.data || e.data.type !== "invest-synced") return;
-  onInvestSynced();
+  if (!e.data) return;
+  if (e.data.type === "invest-synced") return onInvestSynced();
+  if (e.data.type === "fire-ready") {
+    e.source.postMessage({ type: "fire-data", db: DB, hideValues }, location.origin);
+    return;
+  }
+  if (e.data.type === "fire-navigate" && typeof e.data.page === "string" && PAGES[e.data.page]) {
+    navigate(e.data.page);
+    return;
+  }
+  if (e.data.type === "fire-save-settings") {
+    DB.settings.fire = FireModel.normalizeFireSettings(e.data.settings);
+    save(true);
+    e.source.postMessage({ type: "fire-saved", settings: DB.settings.fire }, location.origin);
+    render();
+  }
 });
 async function onInvestSynced() {
   try {
@@ -703,6 +727,23 @@ function renderNetWorthTrendSVG(trend) {
 }
 
 function renderHomeWidget(id, totals) {
+  if (id === "fire") {
+    const fire = FireModel.computeFirePlan(DB, DB.settings.fire);
+    let primary = "Add income and expenses";
+    let secondary = "Open the planner to complete the required inputs.";
+    if (fire.ready) {
+      if (fire.summary.status === "funded") primary = hideValues ? "Projection hidden" : `${fire.summary.yearsToFi.toFixed(1)} years to FI`;
+      else if (fire.summary.status === "bridge-shortfall") primary = "Bridge needs attention";
+      else if (fire.summary.status === "not-reached") primary = "Beyond the 60-year horizon";
+      else primary = "Review the projection";
+      secondary = hideValues ? "Target corpus hidden" : `Target corpus ${fmtMoney(fire.summary.targetCorpus)}`;
+    }
+    return `<section class="home-widget home-fire" data-widget="fire">
+      <div class="home-widget-head"><h2>FIRE</h2><span class="chip gray">Planner</span></div>
+      <div class="home-fire-value">${esc(primary)}</div><div class="muted">${esc(secondary)}</div>
+      <button class="home-link-btn" onclick="navigate('fire')">Open FIRE planner →</button>
+    </section>`;
+  }
   if (id === "netWorthTrend") {
     const trend = computeNetWorthTrend(DB.snapshots);
     let changeChip = "";
@@ -2973,7 +3014,8 @@ loadDB().then(() => {
   el("#brandName").textContent = DB.settings.appName || "Family Finance";
   if (DB.settings.lastUpdated) el("#lastUpdated").textContent = "Updated " + fmtDateTime(DB.settings.lastUpdated);
   syncHideValuesBtn();
-  render();
+  const wanted = new URLSearchParams(location.search).get("page");
+  if (wanted && Object.prototype.hasOwnProperty.call(PAGES, wanted)) navigate(wanted); else render();
 }).catch(e => {
   el("#main").innerHTML = `<div class="panel"><div class="empty">Could not load data: ${esc(e.message)}<br>Is the server running via <code>python server.py</code>?</div></div>`;
 });

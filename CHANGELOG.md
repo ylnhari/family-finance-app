@@ -9,6 +9,11 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- FIRE planner page at `/fire`: sidebar entry, home card (shown or hidden from Customize), a 3D
+  journey with a static fallback, inputs read from the app's own records, and saved overrides for
+  every assumption.
+
 ### Changed
 - **Investments dashboard (`/invest`) leads with answers, not data sources.** The page used to open on
   broker sync and three IPO lists, with per-account values about 18,000 px down. It now shows total

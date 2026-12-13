@@ -21,6 +21,7 @@ const HOME_WIDGET_META = [
   { id: "insights", label: "Insights", description: "Up to four plain-language checks from local numbers" },
   { id: "goalsProgress", label: "Goals Progress", description: "Open goals and completion status" },
   { id: "assetAllocation", label: "Asset Allocation", description: "Portfolio holdings and physical gold by class" },
+  { id: "fire", label: "FIRE", description: "Years to financial independence and target corpus" },
 ];
 
 const DEFAULT_HOME_WIDGETS = HOME_WIDGET_META.map(w => ({ id: w.id, visible: true }));

@@ -257,6 +257,8 @@ tr.row-cancelled td.row-actions{text-decoration:none;opacity:1}
 .home-widget[data-widget="monthlyCashflow"]{grid-column:span 4}
 .home-widget[data-widget="spendBySection"]{grid-column:span 7}
 .home-widget[data-widget="insights"]{grid-column:span 5}
+.home-widget[data-widget="fire"]{grid-column:span 4}
+.home-fire-value{font-size:24px;font-weight:750;line-height:1.15;font-variant-numeric:tabular-nums}
 .home-hero{background:linear-gradient(180deg,color-mix(in srgb,var(--accent-soft) 42%,var(--panel)),var(--panel));border-color:color-mix(in srgb,var(--accent) 24%,var(--line))}
 .home-widget-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .home-widget-head h2{font-size:16px;font-weight:700;color:var(--ink)}
@@ -326,7 +328,7 @@ tr.row-cancelled td.row-actions{text-decoration:none;opacity:1}
   .sidebar-foot{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:10px 14px}
   .hide-values-btn{width:auto;margin-bottom:0;padding:5px 8px}
   .home-dashboard-grid{grid-template-columns:1fr;gap:16px}
-  .home-widget,.home-widget[data-widget="netWorthTrend"],.home-widget[data-widget="monthlyCashflow"],.home-widget[data-widget="spendBySection"],.home-widget[data-widget="insights"]{grid-column:1}
+  .home-widget,.home-widget[data-widget="netWorthTrend"],.home-widget[data-widget="monthlyCashflow"],.home-widget[data-widget="spendBySection"],.home-widget[data-widget="insights"],.home-widget[data-widget="fire"]{grid-column:1}
   .home-widget{padding:20px}
   .home-goal-sub{flex-direction:column;gap:2px}
   .home-widget[data-widget="spendBySection"] .bar-row{align-items:flex-start;flex-wrap:wrap}

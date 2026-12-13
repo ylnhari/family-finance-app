@@ -203,3 +203,8 @@ test("sample: spending groups visibly demonstrate top six plus Other", () => {
   assert.equal(rows[6].label, "Other");
   assert.ok(rows[6].value > 0, "Other aggregates a real fake-demo expense");
 });
+
+test("demo data carries FIRE settings for the planner page", () => {
+  const fire = require("../samples/demo-finances.json").settings.fire;
+  assert.ok(fire && fire.overrides.medicalReserve > 0 && fire.overrides.investmentReturn > 0);
+});
