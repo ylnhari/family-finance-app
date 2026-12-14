@@ -52,6 +52,7 @@
     window.parent.postMessage({type:"flush-save"},location.origin);
   });
   el("foldImportRun").onclick=async()=>{
+    el("foldImportRun").disabled=true;
     try{
       /* A planner edit still waiting to be sent goes first. */
       if(window.flushFireSettings&&await window.flushFireSettings()===false)throw new Error("The planner could not save its changes, so nothing was imported.");
@@ -61,6 +62,7 @@
       /* Inside the app, the app reloads its records; on its own page, reload this one. */
       if(window.parent!==window)window.parent.postMessage({type:"invest-synced"},location.origin);else location.reload();
     }catch(error){el("foldImportState").textContent=error.message;}
+    finally{el("foldImportRun").disabled=false;}
   };
   el("foldConnect").onclick=()=>act(async()=>{
     const {url}=await call("/api/fold/connect",{});

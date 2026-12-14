@@ -511,6 +511,8 @@ window.addEventListener("message", e => {
     save(true);
     /* The planner that sent this has already redrawn; rendering here would only echo it back. */
     e.source.postMessage({ type: "fire-saved", settings: DB.settings.fire }, location.origin);
+    /* If the edit arrives after the user has left the planner, the page they are on shows the old figures. */
+    if (currentPage !== "fire") render();
   }
 });
 async function onInvestSynced() {
@@ -623,8 +625,8 @@ function compareBars(items, aLabel, bLabel, aColor, bColor) {
         <span class="small muted" style="white-space:nowrap">${fmtMoney(i.a)} → <b style="color:var(--ink)">${fmtMoney(i.b)}</b>
           <span class="${ret >= 0 ? "pos" : "neg"}">${i.a ? fmtPct(ret) : "–"}</span></span>
       </div>
-      <div class="bar-track" style="height:11px;margin-bottom:4px"><div class="bar-fill" style="width:${hideValues ? 0 : (i.a / max * 100).toFixed(1)}%;background:${aColor}"></div></div>
-      <div class="bar-track" style="height:11px"><div class="bar-fill" style="width:${hideValues ? 0 : (i.b / max * 100).toFixed(1)}%;background:${bColor}"></div></div>
+      <div class="bar-track" style="height:11px;margin-bottom:4px"><div class="bar-fill" style="${hideValues ? "min-width:0;" : ""}width:${hideValues ? 0 : (i.a / max * 100).toFixed(1)}%;background:${aColor}"></div></div>
+      <div class="bar-track" style="height:11px"><div class="bar-fill" style="${hideValues ? "min-width:0;" : ""}width:${hideValues ? 0 : (i.b / max * 100).toFixed(1)}%;background:${bColor}"></div></div>
     </div>`;
   }).join("");
   return legend + rows;
@@ -3119,8 +3121,11 @@ function restoreBackup(name) {
       const r = await fetch("/api/restore?name=" + encodeURIComponent(name), { method: "POST" });
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || r.status);
-      await loadDB(); render(); toast("Restored from " + name);
-    } catch (e) { toast("Restore failed: " + e.message, true); }
+      await loadDB(); setSaveStatus("saved"); render(); toast("Restored from " + name);
+    } catch (e) {
+      if (editCount > savedCount) save(true);   // nothing was replaced, so the pending edit is still wanted
+      toast("Restore failed: " + e.message, true);
+    }
   }, "Restore");
 }
 function deleteBackup(name) {

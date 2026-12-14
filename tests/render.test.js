@@ -114,3 +114,116 @@ test("hidden values mask amount inputs and percentages on the investments page",
   assert.match(context.api.hiddenAttrs(), /type="password"/);
   assert.ok(!/\d/.test(context.api.signedInr(1234) + context.api.signedPct(12.5)));
 });
+
+test("hidden values leave no stub on the comparison bars", () => {
+  const context = { hideValues: true, fmtMoney: () => "••••", fmtPct: () => "•••" };
+  vm.runInNewContext(["const esc =", "function compareBars"].map(block).join("\n") + "\nthis.draw = compareBars;", context);
+  const fills = context.draw([{ label: "A", a: 50, b: 100 }], "a", "b").match(/class="bar-fill" style="[^"]*/g);
+  assert.equal(fills.length, 2);
+  assert.ok(fills.every(fill => fill.includes("min-width:0;width:0%")), fills.join());
+});
+
+test("a hidden amount cell has no input and no figure", () => {
+  const from = source.indexOf("const amountCell");
+  const code = source.slice(from, source.indexOf("</td>`;", from) + 7);
+  const cell = hideValues => {
+    const context = { hideValues };
+    vm.runInNewContext(code + "\nthis.cell = amountCell;", context);
+    return context.cell(4321, "f()");
+  };
+  assert.ok(!/4321|<input/.test(cell(true)));
+  assert.match(cell(false), /value="4321"/);
+});
+
+test("restoring a backup clears the save status, and a failed restore still writes the pending edit", async () => {
+  const run = async ok => {
+    const seen = [];
+    let work;
+    const context = { saveTimer: 1, saveChain: Promise.resolve(), editCount: 2, savedCount: 1, clearTimeout() {},
+      encodeURIComponent, confirmModal: (text, action) => { work = action; },
+      fetch: async () => ({ ok, status: 500, json: async () => ({ error: ok ? undefined : "no" }) }),
+      loadDB: async () => {}, render() {}, toast() {}, setSaveStatus: s => seen.push(s), save: () => seen.push("write") };
+    vm.runInNewContext(block("function restoreBackup") + "\nthis.restore = restoreBackup;", context);
+    context.restore("x");
+    await work();
+    return seen;
+  };
+  assert.deepEqual(await run(true), ["saved"]);
+  assert.deepEqual(await run(false), ["write"]);
+});
+
+const invest = fs.readFileSync(path.join(__dirname, "../public/invest.html"), "utf8").replace(/\r\n/g, "\n");
+const investLine = start => invest.split("\n").find(text => text.startsWith(start));
+const investBlock = start => invest.slice(invest.indexOf(start), invest.indexOf("\n}", invest.indexOf(start)) + 2);
+
+test("hidden values replace both bond charts with a notice", () => {
+  const host = {};
+  const context = { hideValues: true, document: { getElementById: () => host } };
+  vm.runInNewContext([investBlock("function drawBondCashflow"), investBlock("function drawRepayStyle"),
+    "this.draw = [drawBondCashflow, drawRepayStyle];"].join("\n"), context);
+  for (const draw of context.draw) {
+    host.innerHTML = "";
+    draw([{ symbol: "X" }]);
+    assert.match(host.innerHTML, /Hidden while values are hidden/);
+    assert.ok(!/<svg/.test(host.innerHTML));
+  }
+});
+
+test("hidden values mask prices and gains in the allotment table", () => {
+  const nodes = {};
+  const node = key => (nodes[key] ||= {});
+  const context = { hideValues: true, LABELS: {}, document: { getElementById: node, querySelector: node } };
+  vm.runInNewContext([block("const esc ="), investLine("const inr ="), investLine("const signedInr ="),
+    investLine("const signedPct ="), investBlock("function renderAllotments"), "this.draw = renderAllotments;"].join("\n"), context);
+  context.draw([{ name: "Demo", status: "ALLOTTED", got_price: 111, last_price: 222, gain_pct: 33, gain_amount: 444 }]);
+  assert.ok(!/111|222|33|444/.test(nodes["#allot tbody"].innerHTML), nodes["#allot tbody"].innerHTML);
+});
+
+test("app data arriving does not overwrite a planner edit still waiting to be saved", () => {
+  let receive;
+  const context = { location: { origin: "o" }, window: { addEventListener: (type, fn) => { receive = fn; } },
+    FireModel: { normalizeFireSettings: value => value }, render() {}, saveTimer: 1, settings: "edited", db: null, hideValues: false };
+  vm.runInNewContext(fireLine('window.addEventListener("message"'), context);
+  const data = { origin: "o", data: { type: "fire-data", db: { settings: { fire: "stored" } } } };
+  receive(data);
+  assert.equal(context.settings, "edited");
+  context.saveTimer = null;
+  receive(data);
+  assert.equal(context.settings, "stored");
+});
+
+test("a later successful planner save clears the earlier failure notice", async () => {
+  const status = { textContent: "Could not save: offline" };
+  const from = fire.indexOf("async function saveSettings()");
+  const code = fire.slice(from, fire.indexOf("\n  }", from) + 4);
+  const context = { settings: {}, embedded: false, db: {}, el: () => status, say: text => { status.textContent = text; },
+    FireModel: { normalizeFireSettings: value => value, recordFireHistory: () => ({ history: [] }) },
+    fetch: async () => ({ ok: true, json: async () => ({}), headers: { get: () => "1" } }) };
+  vm.runInNewContext(code + "\nthis.run = saveSettings;", context);
+  assert.equal(await context.run(), true);
+  assert.equal(status.textContent, "");
+});
+
+test("the Fold import button is off while it runs, and a failed flush imports nothing", async () => {
+  const fold = fs.readFileSync(path.join(__dirname, "../public/fold.js"), "utf8").replace(/\r\n/g, "\n");
+  const from = fold.indexOf("const flushParent");
+  const code = fold.slice(from, fold.indexOf("\n  };", fold.indexOf('el("foldImportRun").onclick')) + 5);
+  const run = async flushOk => {
+    const nodes = {}, calls = [], listeners = [];
+    const el = id => (nodes[id] ||= { disabled: false });
+    const parent = { postMessage: message => {
+      if (message.type !== "flush-save") return;
+      calls.push(el("foldImportRun").disabled ? "off" : "on");
+      queueMicrotask(() => listeners[0]({ origin: "o", data: { type: "flushed", ok: flushOk } }));
+    } };
+    const context = { el, location: { origin: "o" }, setTimeout: () => 1, clearTimeout() {},
+      window: { parent, addEventListener: (type, fn) => listeners.push(fn), removeEventListener() {} },
+      call: async url => { calls.push(url); return { added: [], updated: [], unchanged: [], skipped: [] }; } };
+    vm.runInNewContext(code, context);
+    await el("foldImportRun").onclick();
+    assert.equal(el("foldImportRun").disabled, false);
+    return calls;
+  };
+  assert.deepEqual(await run(true), ["off", "/api/fold/import"]);
+  assert.deepEqual(await run(false), ["off"]);
+});
