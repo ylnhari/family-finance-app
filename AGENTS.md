@@ -1,5 +1,7 @@
 # Codex Instructions — family-finance-app
 
+**Agent work split:** Codex CLI and Antigravity do the building, split by task complexity; Claude plans and reviews; any subagent or session starts on Sonnet and moves to Opus only for a complex task.
+
 > **Setup:** `Codex.local.md` is an optional ignored host-local overlay. Do not assume a loader reads it: verify actual host support before relying on it. Keep machine values in the documented local configuration boundary.
 
 ## Role
