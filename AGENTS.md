@@ -1,6 +1,6 @@
 # Codex Instructions — family-finance-app
 
-**Agent work split:** Antigravity first, then Codex; spend Claude tokens only when both are exhausted. When Antigravity runs out on one subscribed Google account, switch Antigravity to the next subscribed account before moving to Codex. Antigravity and Codex build; Claude orchestrates and reviews. Any Claude session starts on Sonnet and moves to Opus only when the task needs it.
+**Agent work split:** Antigravity first, then Codex; spend Claude tokens only when all of those are out. When Antigravity runs out of quota on one Google account, Claude switches Antigravity to the next subscribed account itself and carries on without waiting: sign Antigravity out, start its Google sign-in, complete it in the browser profile already signed in to that account, approve, and continue the work. Move to Codex only after every subscribed Antigravity account is out. Antigravity and Codex build; Claude orchestrates and reviews. Any Claude session starts on Sonnet and moves to Opus only when the task needs it.
 
 > **Setup:** `Codex.local.md` is an optional ignored host-local overlay. Do not assume a loader reads it: verify actual host support before relying on it. Keep machine values in the documented local configuration boundary.
 
