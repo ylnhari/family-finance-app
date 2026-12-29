@@ -872,6 +872,10 @@ class DemoModeTests(unittest.TestCase):
         self.assertGreater(summary["total"], 0)
         self.assertIn("kite-1", summary["per_account"])
         self.assertIn("wint-1", summary["per_account"])
+        st, bonds = _req("GET", self.base + "/api/invest/bonds")
+        self.assertEqual(st, 200)
+        self.assertEqual([b["account"] for b in bonds], ["wint-1"])
+        self.assertTrue(bonds[0].get("maturity_date"))
 
     def test_demo_ipo_close_date_is_relative_not_absurd(self):
         # JOB-5 fix 11: the demo IPO's close date is seeded ~2 weeks out from the

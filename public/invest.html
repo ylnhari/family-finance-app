@@ -275,8 +275,31 @@
   /* ---- embed mode: read inside the main app's Live Investments tab as a pane,
      not a standalone page ---- */
   :root[data-embed="1"] .back-link { display: none; }
+  :root[data-embed="1"] #hideToggle,
+  :root[data-embed="1"] #themeToggle { display: none; }
   :root[data-embed="1"] .wrap { padding: .7rem .9rem 2rem; max-width: none; }
   :root[data-embed="1"] .topbar { margin-bottom: 1rem; }
+
+  @media (max-width: 760px) {
+    .t-scroll:has(table.stack) { overflow-x: visible; margin: 0; padding: 0; }
+    table.stack, table.stack tbody, table.stack tr { display: block; width: 100%; }
+    table.stack thead { display: none; }
+    table.stack tbody tr { padding: .65rem 0; border-bottom: 1px solid var(--border); }
+    table.stack tbody tr:last-child { border-bottom: none; }
+    table.stack tbody td {
+      display: block; position: relative; padding: .24rem 0 .24rem 40%;
+      border: 0; text-align: right; min-width: 0 !important; overflow-wrap: anywhere;
+    }
+    table.stack tbody td:first-child,
+    table.stack tbody td[colspan] { padding-left: 0; text-align: left; }
+    table.stack tbody td:empty { display: none; }
+    table.stack tbody td[data-label]::before {
+      content: attr(data-label); position: absolute; left: 0; top: .32rem; width: 36%;
+      color: var(--faint); font-size: .68rem; font-weight: 600; text-transform: uppercase;
+      letter-spacing: .05em; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    table.stack tbody td[colspan]::before { content: none; }
+  }
 
   /* ---- owner select (Accounts section) ---- */
   .owner-select { font-size: .82rem; padding: .3rem .5rem; min-width: 9rem; }
@@ -886,6 +909,7 @@ async function onOwnerChange(sel) {
     await post(`/api/invest/accounts/${id}/owner`, {owner: value});
     toast(`${LABELS[id] || id} owner set to ${value || "unassigned"}`);
     await render();
+    notifyParentSynced();
   } catch (e) {
     toast(`Couldn't set owner: ${e.message}`, "err");
     sel.value = sel.dataset.prev;
@@ -1193,6 +1217,22 @@ document.querySelectorAll("details.fold").forEach(d => {
   });
 });
 
+function labelInvestTables() {
+  document.querySelectorAll(".t-scroll table:not(#hm-table)").forEach(table => {
+    const heads = [...table.querySelectorAll("thead th")].map(th => th.textContent.trim());
+    if (!heads.length) return;
+    table.classList.add("stack");
+    table.querySelectorAll("tbody tr").forEach(tr => {
+      let col = 0;
+      [...tr.cells].forEach(td => {
+        const span = td.colSpan || 1;
+        if (col > 0 && span === 1 && heads[col]) td.dataset.label = heads[col];
+        col += span;
+      });
+    });
+  });
+}
+
 async function render() {
   const [summary, signals, ipos, accounts, tokens, files, bonds, ipoHistory, allotments, personsResp, ov] = await Promise.all(
     ["/api/invest/summary", "/api/invest/signals", "/api/invest/ipos", "/api/invest/accounts", "/api/invest/tokens", "/api/invest/imports",
@@ -1342,6 +1382,7 @@ async function render() {
       `<option value="all">All years</option>` + years.map(y => `<option value="${y}">${y}</option>`).join("");
     renderIpoHistory();
   }
+  labelInvestTables();
 }
 
 // ---- IPOs needing a decision: filters, stat tiles, capped table ----
@@ -1388,6 +1429,7 @@ function renderIpos() {
   if (!more.hidden)
     more.querySelector("button").textContent =
       `Show ${Math.min(IPO_CAP, all.length - IPO_LIMIT)} more · ${all.length - IPO_LIMIT} remaining`;
+  labelInvestTables();
 }
 
 function toggleIpoCap() { IPO_LIMIT += IPO_CAP; renderIpos(); }
@@ -1495,6 +1537,7 @@ function renderIpoHistory() {
 
   drawYearChart(withGain);
   drawScatter(withGain.filter(r => r.sub_total != null));
+  labelInvestTables();
 }
 
 const SVGNS = "http://www.w3.org/2000/svg";
@@ -1670,6 +1713,7 @@ function renderBonds() {
 
   drawBondCashflow(rows);
   drawRepayStyle(rows);
+  labelInvestTables();
 }
 
 function toggleBondCap() { BOND_LIMIT += BOND_CAP; renderBonds(); }

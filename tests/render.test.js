@@ -227,3 +227,479 @@ test("the Fold import button is off while it runs, and a failed flush imports no
   assert.deepEqual(await run(true), ["off", "/api/fold/import"]);
   assert.deepEqual(await run(false), ["off"]);
 });
+
+/* ---------------- audit regression tests ---------------- */
+const math = require("../public/finance-math.js");
+const styleCss = fs.readFileSync(path.join(__dirname, "../public/style.css"), "utf8").replace(/\r\n/g, "\n");
+
+test("income Family Total excludes earners missing the selected year", () => {
+  const context = {
+    PAGES: {},
+    incomeYear: 2024,
+    DB: {
+      income: {
+        persons: [
+          { name: "Member A", salaryYears: [{ year: 2024, components: [{ component: "BASIC", amount: 100000, scope: "gross" }], deductions: [] }] },
+          { name: "Member B", salaryYears: [{ year: 2026, components: [{ component: "BASIC", amount: 250000, scope: "gross" }], deductions: [] }] },
+        ],
+      },
+    },
+    predList: () => [],
+    fmtMoney: v => "Rs " + v,
+    pageHead: (t, s, a) => t + s + a,
+    incomeEarnerHTML: () => "",
+    salaryGrowthChart: () => "",
+    incomeTotalsForYear: math.incomeTotalsForYear,
+  };
+  vm.runInNewContext([
+    block("const esc ="), block("function latestYearEntry"), block("function selectedYearEntry"),
+    block("PAGES.income = () => {"),
+  ].join("\n"), context);
+  const html = context.PAGES.income();
+  assert.match(html, /Family Total \(2024\)/);
+  assert.match(html, /Rs 100000/);
+  assert.ok(!/Rs 350000/.test(html), "must not mix Member B's 2026 salary into 2024 total");
+  assert.match(html, /no 2024 data for Member B/);
+});
+
+test("portfolio renders unpriced gold exclusion labels without changing totals", () => {
+  const context = {
+    PAGES: {},
+    hideValues: false,
+    PALETTE: ["#111", "#222", "#333"],
+    DB: {
+      portfolio: [{ id: "p1", category: "Index Fund", subCategory: "Equity", owner: "Member A", invested: 100000, currentValue: 120000 }],
+      gold: [
+        { id: "g1", person: "Member A", grams: 10, perGramValue: 7000, purchasePrice: 5000 },
+        { id: "g2", person: "Member A", grams: 5, perGramValue: 7000, purchasePrice: null },
+      ],
+      liveRowsError: null,
+    },
+    num: math.num,
+    countedHoldings: math.countedHoldings,
+    isCashBalance: math.isCashBalance,
+    findLikelyDuplicateRows: math.findLikelyDuplicateRows,
+    maturityInfo: math.maturityInfo,
+    portfolioTotals: () => ({ inv: 100000, cur: 120000 }),
+    goldTotal: () => 15 * 7000,
+    goldGain: () => math.computeGoldGain(context.DB.gold),
+    fmtMoney: v => "Rs " + v,
+    fmtNum: v => String(v),
+    fmtPct: v => (v * 100).toFixed(1) + "%",
+    hiddenAttrs: () => 'type="number"',
+    info: () => "",
+    personBirthYear: () => null,
+    liveSyncBadge: () => "",
+    foldBadge: () => "",
+    balanceDate: () => "",
+    pageHead: (t, s, a) => `<header>${s}</header>`,
+    donutChart: () => "",
+    compareBars: () => "",
+    signedBars: () => "",
+    pagedRows: (k, items, fn) => ({ html: items.map(fn).join(""), footer: "" }),
+  };
+  vm.runInNewContext([block("const esc ="), block("PAGES.portfolio = () => {")].join("\n"), context);
+  const html = context.PAGES.portfolio();
+  assert.match(html, /5 g \/ Rs 35000 without buy price excluded from cost & gain/);
+  assert.match(html, /unpriced gold excl\./);
+  assert.match(html, /Rs 225000/); // totCur unchanged
+  assert.match(html, /Rs 150000/); // totInv unchanged
+  assert.match(html, /Rs 40000/);  // totGain unchanged
+});
+
+test("card actions sit inside pc-top and are not absolutely positioned (layout asserted on source)", () => {
+  const actionsRule = styleCss.match(/\.pay-card \.pc-actions\{([^}]+)\}/);
+  assert.ok(actionsRule, "pc-actions rule exists");
+  assert.ok(!/position\s*:\s*absolute/.test(actionsRule[1]), actionsRule[1]);
+  assert.match(actionsRule[1], /flex-shrink\s*:\s*0/);
+  const context = {
+    PAGES: {},
+    NO_BANK: "No Bank",
+    cardFilter: { owner: "", type: "", bank: "", status: "active", q: "" },
+    revealed: {},
+    DB: {
+      cards: [{ id: "c1", name: "Demo Card Long Name", bank: "Demo Bank", owner: "Member A", type: "Credit", variant: "VISA", number: "4111111111111234", expiry: "2028-05-01", cvv: "123", fees: 0, status: "" }],
+    },
+    num: math.num,
+    cardColor: () => "#123456",
+    maskNum: () => "•••• 1234",
+    groupDigits: s => s,
+    fmtCardExpiry: () => "May 2028",
+    fmtMoney: v => "Rs " + v,
+    pageHead: () => "",
+    pagedRows: (k, items, fn) => ({ html: items.map(fn).join(""), footer: "" }),
+  };
+  vm.runInNewContext([block("const esc ="), block("const jsArg ="), block("PAGES.cards = () => {")].join("\n"), context);
+  const html = context.PAGES.cards();
+  assert.match(html, /<div class="pc-top">[\s\S]*?<div class="pc-actions">[\s\S]*?<\/div><\/div>/);
+});
+
+test("fmtCardExpiry omits day in any locale and setCardSearch restores focus and caret", () => {
+  let focused = false;
+  let range = null;
+  let rendered = 0;
+  const fakeInput = { focus() { focused = true; }, setSelectionRange(a, b) { range = [a, b]; } };
+  const context = {
+    cardFilter: { q: "" },
+    render() { rendered++; },
+    el: sel => (sel === "#cardSearch" ? fakeInput : null),
+  };
+  vm.runInNewContext([
+    block("const esc ="), block("const MONTH_ABBR ="), block("function fmtCardExpiry"), block("function setCardSearch"),
+  ].join("\n"), context);
+  assert.equal(context.fmtCardExpiry("2028-05-01"), "May 2028");
+  assert.equal(context.fmtCardExpiry("2027-11"), "Nov 2027");
+  assert.equal(context.fmtCardExpiry(""), "–");
+  context.setCardSearch("demo", 2);
+  assert.equal(context.cardFilter.q, "demo");
+  assert.equal(rendered, 1);
+  assert.equal(focused, true);
+  assert.deepEqual(range, [2, 2]);
+});
+
+test("inline edits on portfolio, gold and variable % reject invalid input via validAmount", () => {
+  const toasts = [];
+  let saves = 0;
+  const context = {
+    DB: {
+      portfolio: [{ id: "p1", invested: 1000, currentValue: 1200 }],
+      gold: [{ id: "g1", grams: 10, perGramValue: 7000, purchasePrice: 5000 }],
+      income: { persons: [{ salaryYears: [{ variablePctEligible: 10, variablePctEarned: 12 }] }] },
+    },
+    validAmount: math.validAmount,
+    todayStamp: () => "2026-12-01",
+    toast: (m, err) => toasts.push({ m, err }),
+    save() { saves++; },
+    render() {},
+  };
+  vm.runInNewContext([block("function updHolding"), block("function updGold"), block("function updVariable")].join("\n"), context);
+
+  context.updHolding(0, "currentValue", "abc");
+  context.updHolding(0, "invested", "-500");
+  assert.equal(context.DB.portfolio[0].currentValue, 1200);
+  assert.equal(context.DB.portfolio[0].invested, 1000);
+
+  context.updGold(0, "grams", "abc");
+  context.updGold(0, "perGramValue", "-100");
+  assert.equal(context.DB.gold[0].grams, 10);
+  assert.equal(context.DB.gold[0].perGramValue, 7000);
+  context.updGold(0, "purchasePrice", "");
+  assert.equal(context.DB.gold[0].purchasePrice, null);
+
+  context.updVariable(0, 0, "variablePctEligible", "-20");
+  context.updVariable(0, 0, "variablePctEarned", "150");
+  context.updVariable(0, 0, "variablePctEligible", "abc");
+  assert.equal(context.DB.income.persons[0].salaryYears[0].variablePctEligible, 10);
+  assert.equal(context.DB.income.persons[0].salaryYears[0].variablePctEarned, 12);
+  assert.equal(saves, 1); // only clearing purchasePrice saved
+  assert.ok(toasts.length === 7 && toasts.every(t => t.err));
+
+  context.updVariable(0, 0, "variablePctEarned", "");
+  assert.equal(context.DB.income.persons[0].salaryYears[0].variablePctEarned, null);
+});
+
+test("invest.html hides duplicate theme/hide controls in embed mode and stacks tables on mobile", () => {
+  assert.match(invest, /:root\[data-embed="1"\] #hideToggle,\s*:root\[data-embed="1"\] #themeToggle\s*\{\s*display:\s*none;/);
+  const mobileBlock = invest.match(/@media \(max-width: 760px\) \{([\s\S]*?)\n  \}/);
+  assert.ok(mobileBlock, "760px media block exists");
+  assert.match(mobileBlock[1], /\.t-scroll:has\(table\.stack\)\s*\{\s*overflow-x:\s*visible;/);
+  assert.ok(!/(?<!:has\(table\.stack\))\.t-scroll\s*\{/.test(mobileBlock[1]),
+    "unscoped .t-scroll must not lose horizontal scrolling (keeps #hm-table scrollable)");
+  assert.match(mobileBlock[1], /table\.stack tbody td\[data-label\]::before/);
+  const cells = [{ colSpan: 1, dataset: {} }, { colSpan: 1, dataset: {} }, { colSpan: 1, dataset: {} }];
+  const dataTable = {
+    classList: { added: [], add(c) { this.added.push(c); } },
+    querySelectorAll: sel => sel === "thead th"
+      ? ["Account", "Value", "Gain"].map(textContent => ({ textContent }))
+      : [{ cells }],
+  };
+  const context = { document: { querySelectorAll: sel => { assert.match(sel, /:not\(#hm-table\)/); return [dataTable]; } } };
+  vm.runInNewContext(investBlock("function labelInvestTables") + "\nthis.label = labelInvestTables;", context);
+  context.label();
+  assert.deepEqual(dataTable.classList.added, ["stack"]);
+  assert.deepEqual(cells.map(c => c.dataset.label), [undefined, "Value", "Gain"]);
+});
+
+test("dashboard widgets surface duplicate warning, unassigned live amount and real-estate exclusion", () => {
+  const FireModel = require("../public/fire-model.js");
+  const FirePlanModel = require("../public/fire-plan-model.js");
+  const context = {
+    hideValues: false,
+    DB: {
+      settings: { fire: { includeRealEstate: false, includeGold: true, includeGoals: true, plan: { targetAge: 52 } }, persons: ["Member A"] },
+      income: { persons: [{ name: "Member A", salaryYears: [{ year: 2026, components: [{ component: "BASIC", amount: 100000, scope: "gross" }], deductions: [] }] }] },
+      expenses: [{ group: "Housing", category: "Rent", amount: 40000 }],
+      monthlyInvestments: [{ category: "MF SIP", deductedFrom: "IN HAND", amount: 20000 }],
+      portfolio: [
+        { id: "m1", category: "Stocks", subCategory: "Equity", owner: "Member A", invested: 30000, currentValue: 33000 },
+        { id: "live-k1", liveSync: true, category: "Kite Demo", subCategory: "Equity", owner: "Member A", invested: 31000, currentValue: 34000 },
+        { id: "re1", category: "Plot", subCategory: "Real estate", owner: "Family", invested: 500000, currentValue: 800000 },
+      ],
+      gold: [],
+      loans: [],
+      goals: [],
+      snapshots: [],
+    },
+    liveOverview: { accounts: [{ id: "manual-1", has_data: true, owner: "", value: 10100 }] },
+    FireModel,
+    FirePlanModel,
+    num: math.num,
+    findLikelyDuplicateRows: math.findLikelyDuplicateRows,
+    computeNetWorthTrend: () => ({ hasTrend: false }),
+    netWorthSpark: () => "",
+    liveSyncBadge: () => "",
+    fmtMoney: v => "Rs " + Math.round(v),
+    fmtPct: v => (v * 100).toFixed(1) + "%",
+    homeCard: (id, title, meta, body) => `<section data-w="${id}">${meta}|${body}</section>`,
+    homeLink: () => "",
+    homeEmpty: () => "",
+    gaugeArc: (s, b, sub) => `<span>${sub}</span>`,
+  };
+  vm.runInNewContext([block("const esc ="), block("function renderHomeWidget")].join("\n"), context);
+  const totals = { netWorth: 100, assets: 100, liabilities: 0, inHand: 100000, outflow: 60000, surplus: 40000, savingsRate: 0.4 };
+  assert.match(context.renderHomeWidget("netWorthTrend", totals), /1 possible duplicate in Portfolio/);
+  assert.match(context.renderHomeWidget("live", totals), /\+Rs 10100 unassigned in Live/);
+  assert.match(context.renderHomeWidget("fire", totals), /excl\. real estate/);
+});
+
+test("style.css collapses modal form rows to one column on small phones", () => {
+  const block520 = styleCss.match(/@media\(max-width:520px\)\{([\s\S]*?)\n\}/);
+  assert.ok(block520, "520px media block exists");
+  assert.match(block520[1], /\.fld-row\{grid-template-columns:1fr\}/);
+  assert.match(block520[1], /\.modal\{padding:/);
+});
+
+test("showAmort warns on diverging loans and recordPrepayment toast reports new EMI in emi mode", () => {
+  let modalHtml = "";
+  const toasts = [];
+  const context = {
+    AMORT_PAGE: 120,
+    amortLimit: 120,
+    amortExtra: 0,
+    amortKeepLimit: false,
+    DB: {
+      loans: [
+        { name: "Diverging Loan", principal: 1000000, annualRate: 0.12, tenureMonths: 600, emi: 100, startDate: null, prepayments: [] },
+        { name: "Normal Loan", principal: 1000000, annualRate: 0.09, tenureMonths: 120, emi: null, startDate: null, prepayments: [] },
+      ],
+    },
+    num: math.num,
+    loanState: math.loanState,
+    amortSchedule: math.amortSchedule,
+    fmtMoney: v => "Rs " + Math.round(v),
+    openModal: html => { modalHtml = html; },
+    el: () => ({ onclick() {} }),
+    uid: () => "pp1",
+    closeModal() {},
+    save() {},
+    render() {},
+    toast: msg => toasts.push(msg),
+    formModal: (t, fields, onSubmit) => { context._submit = onSubmit; },
+  };
+  vm.runInNewContext([block("const esc ="), block("function showAmort"), block("function recordPrepayment")].join("\n"), context);
+
+  context.showAmort(0, 0);
+  assert.match(modalHtml, /loan never pays off/i);
+  assert.ok(!/Infinity/.test(modalHtml), modalHtml);
+
+  context.recordPrepayment(1);
+  context._submit({ amount: "200000", month: "1", adjustMode: "emi" });
+  assert.match(toasts[0], /New EMI/);
+  assert.ok(!/New payoff in/.test(toasts[0]));
+
+  context._submit({ amount: "50000", month: "2", adjustMode: "tenure" });
+  assert.match(toasts[1], /New payoff in/);
+});
+
+test("PAGES.expenses notes percentage of outflow when overspending", () => {
+  const context = {
+    PAGES: {},
+    PALETTE: ["#111", "#222"],
+    DIM_LABEL: { location: "Location", person: "Person", none: "" },
+    expenseSearchQuery: "",
+    DB: {
+      settings: { predefined: { expenseGroupMeta: {} } },
+      expenses: [{ group: "Housing", category: "Rent", amount: 80000 }],
+      monthlyInvestments: [{ category: "MF SIP", deductedFrom: "IN HAND", amount: 10000 }],
+      loans: [],
+    },
+    num: math.num,
+    isExternalHelpEntry: math.isExternalHelpEntry,
+    expenseGroupTotals: math.expenseGroupTotals,
+    withExternalHelpSummary: math.withExternalHelpSummary,
+    expenseGroupMeta: () => ({}),
+    groupKind: () => "expense",
+    groupDim: () => "none",
+    pureExpenses: () => 80000,
+    outsideHelpTotal: () => 0,
+    activeLoans: () => [],
+    loanState: math.loanState,
+    totalInHand: () => 50000,
+    fmtMoney: v => "Rs " + Math.round(v),
+    fmtPct: v => (v * 100).toFixed(1) + "%",
+    stackedBar: () => "",
+    gaugeArc: () => "",
+    donutChart: () => "",
+    barChart: () => "",
+    externalHelpComparisonCard: () => "",
+    expenseMatchesQuery: () => true,
+    amountCell: v => `<td>${v}</td>`,
+    pagedRows: (k, items, fn) => ({ html: items.map(fn).join(""), footer: "" }),
+    pageHead: () => "",
+  };
+  vm.runInNewContext([block("const esc ="), block("const jsArg ="), block("PAGES.expenses = () => {")].join("\n"), context);
+  const html = context.PAGES.expenses();
+  assert.match(html, /% of outflow/);
+});
+
+test("default local date/month sites use todayStamp instead of UTC toISOString", () => {
+  const realDate = Date;
+  class FakeDate extends realDate {
+    constructor(...args) { super(...(args.length ? args : ["2026-12-31T20:00:00Z"])); }
+    toLocaleDateString(loc) { return loc === "en-CA" ? "2027-01-01" : super.toLocaleDateString(loc); }
+  }
+  const context = { Date: FakeDate };
+  vm.runInNewContext(block("const todayStamp") + "\nthis.stamp = todayStamp;", context);
+  assert.equal(context.stamp(), "2027-01-01");
+  for (const needle of [
+    "value: todayStamp().slice(0, 7)",
+    'startDate: todayStamp().slice(0, 7) + "-01"',
+    "value: tx.date || todayStamp()",
+    "g.lastPriceFetch = todayStamp();",
+    '"finances-export-" + todayStamp() + ".json"',
+    "As of ${fmtDate(new Date())}",
+  ]) {
+    assert.ok(source.includes(needle), `expected ${needle} in app.js`);
+  }
+  assert.ok(!/new Date\(\)\.toISOString\(\)\.slice\(/.test(source), "no UTC toISOString().slice defaults left");
+});
+
+test("deleteServerFile keeps record and toasts on failed DELETE; dead helper and hardcoded data/ paths removed", async () => {
+  const run = async status => {
+    let work, saves = 0;
+    const toasts = [];
+    const context = {
+      DB: { documents: [{ id: "d1", type: "file", ref: "demo.pdf" }] },
+      encodeURIComponent,
+      confirmModal: (msg, fn) => { work = fn; },
+      fetch: async () => ({ ok: status < 400, status, json: async () => ({ error: "boom" }) }),
+      save() { saves++; },
+      refreshDocList: async () => {},
+      render() {},
+      toast: (msg, err) => toasts.push({ msg, err }),
+    };
+    vm.runInNewContext(block("async function deleteServerFile") + "\nthis.del = deleteServerFile;", context);
+    await context.del("demo.pdf");
+    await work();
+    return { docs: context.DB.documents.length, saves, toasts };
+  };
+  const fail = await run(500);
+  assert.equal(fail.docs, 1);
+  assert.equal(fail.saves, 0);
+  assert.equal(fail.toasts[0].err, true);
+  assert.match(fail.toasts[0].msg, /boom/);
+
+  const ok = await run(200);
+  assert.equal(ok.docs, 0);
+  assert.equal(ok.saves, 1);
+
+  assert.ok(!/const linkedLabel\s*=/.test(source), "dead linkedLabel helper removed");
+  assert.ok(!/data\/files\/|data\/finances\.json|data\/backups\//.test(source), "no hardcoded data/ paths left");
+});
+
+test("personAge uses month/day, renamePersonEverywhere updates ledgers, fulfilled goal wording and narrow legend padding", () => {
+  const context = {
+    DB: {
+      portfolio: [{ owner: "Member A" }],
+      cards: [],
+      gold: [],
+      expenses: [],
+      monthlyInvestments: [],
+      ledgers: [{ person: "Member A", transactions: [] }],
+      settings: { persons: ["Member A"], personMeta: { "Member A": { dob: "1990-06-15" } }, fire: { excludeOwners: ["Member A"] } },
+      goals: [
+        { name: "Goal Unfunded", value: 100000, savedSoFar: null, fulfilled: true, loanAmount: 0 },
+        { name: "Goal Funded", value: 100000, savedSoFar: 100000, fulfilled: true, loanAmount: 0 },
+      ],
+    },
+    PAGES: {},
+    hideValues: false,
+    window: { innerWidth: 375 },
+    PALETTE: ["#111", "#222"],
+    incomeTotalsForYear: math.incomeTotalsForYear,
+    goalFunding: math.goalFunding,
+    isGoalComplete: g => Boolean(g.fulfilled),
+    calcEMI: math.calcEMI,
+    num: math.num,
+    fmtMoney: v => "Rs " + v,
+    fmtPct: v => (v * 100).toFixed(1) + "%",
+    fmtDate: d => d || "–",
+    pageHead: () => "",
+    pagedRows: (k, items, fn) => ({ html: items.map(fn).join(""), footer: "" }),
+  };
+  vm.runInNewContext([
+    block("const esc ="), block("function personDob"), block("function personBirthYear"), block("function personAge"),
+    block("function renamePersonEverywhere"), block("function salaryGrowthChart"), block("PAGES.goals = () => {"),
+  ].join("\n"), context);
+
+  assert.equal(context.personBirthYear("Member A"), 1990);
+  assert.equal(context.personAge("1990-06-15", new Date(2026, 5, 14)), 35);
+  assert.equal(context.personAge("1990-06-15", new Date(2026, 5, 15)), 36);
+
+  context.renamePersonEverywhere("Member A", "Member B");
+  assert.equal(context.DB.ledgers[0].person, "Member B");
+
+  const goalsHtml = context.PAGES.goals();
+  assert.match(goalsHtml, /Goal Unfunded[\s\S]*?>Fulfilled<\/div>/);
+  assert.match(goalsHtml, /Goal Funded[\s\S]*?>100% funded<\/div>/);
+
+  const earners = [{ name: "Member B", salaryYears: [{ year: 2025, components: [{ component: "B", amount: 100, scope: "gross" }], deductions: [] }, { year: 2026, components: [{ component: "B", amount: 120, scope: "gross" }], deductions: [] }] }];
+  assert.match(context.salaryGrowthChart(earners), /padding-left:0px/);
+  context.window.innerWidth = 1280;
+  assert.match(context.salaryGrowthChart(earners), /padding-left:82px/);
+});
+
+test("onInvestSynced refreshes liveOverview and invest.html onOwnerChange notifies the parent", async () => {
+  const order = [];
+  const appCtx = {
+    flushPendingSave: async () => { order.push("flush"); return true; },
+    loadDB: async () => { order.push("loadDB"); },
+    loadLiveOverview: async () => { order.push("loadLiveOverview"); },
+    render: () => { order.push("render"); },
+    saveIfFireHistoryMoved: () => { order.push("fire"); },
+    toast: () => {},
+  };
+  vm.runInNewContext(block("async function onInvestSynced") + "\nthis.run = onInvestSynced;", appCtx);
+  await appCtx.run();
+  assert.deepEqual(order, ["flush", "loadDB", "loadLiveOverview", "render", "fire"]);
+
+  const runOwner = async shouldFail => {
+    const calls = [];
+    const sel = { dataset: { id: "manual-1", prev: "" }, value: "Member A" };
+    const investCtx = {
+      LABELS: { "manual-1": "Demo manual" },
+      prompt: () => "",
+      post: async (url, body) => {
+        if (shouldFail) throw new Error("nope");
+        calls.push({ url, body });
+      },
+      toast: () => {},
+      render: async () => { calls.push("render"); },
+      notifyParentSynced: () => { calls.push("notify"); },
+    };
+    vm.runInNewContext(investBlock("async function onOwnerChange") + "\nthis.run = onOwnerChange;", investCtx);
+    await investCtx.run(sel);
+    return { calls, value: sel.value };
+  };
+
+  const ok = await runOwner(false);
+  assert.deepEqual(JSON.parse(JSON.stringify(ok.calls)), [
+    { url: "/api/invest/accounts/manual-1/owner", body: { owner: "Member A" } },
+    "render",
+    "notify",
+  ]);
+
+  const fail = await runOwner(true);
+  assert.equal(fail.calls.length, 0);
+  assert.equal(fail.value, "");
+});

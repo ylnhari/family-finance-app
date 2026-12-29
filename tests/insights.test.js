@@ -392,3 +392,42 @@ test("months saved before cash balances were left out do not show as a fall", ()
   const trend = computeNetWorthTrend([{ month: "2030-01", netWorth: 900 }, { month: "2030-02", netWorth: 500, cashExcluded: true }]);
   assert.equal(trend.hasTrend, false);
 });
+
+test("biggestCostSectionInsight ranks Loan EMIs and Investments alongside living expense groups", () => {
+  const invBig = biggestCostSectionInsight({
+    outflow: 100000,
+    byGroup: { Housing: 25000, Food: 15000 },
+    emiTotal: 20000,
+    invInHand: 40000,
+  });
+  assert.equal(invBig.title, "Largest share of outflow");
+  assert.equal(invBig.group, "Investments");
+  assert.equal(invBig.amount, 40000);
+  assert.equal(invBig.number, "40.0%");
+  assert.equal(invBig.tone, "neutral");
+  assert.equal(invBig.sentence, "Investments is 40.0% of total monthly outflow.");
+
+  const invOver45 = biggestCostSectionInsight({
+    outflow: 100000,
+    byGroup: { Housing: 20000, Food: 10000 },
+    emiTotal: 10000,
+    invInHand: 60000,
+  });
+  assert.equal(invOver45.title, "Largest share of outflow");
+  assert.equal(invOver45.group, "Investments");
+  assert.equal(invOver45.tone, "neutral");
+  assert.equal(invOver45.icon, "•");
+
+  const emiBig = biggestCostSectionInsight({
+    outflow: 100000,
+    byGroup: { Housing: 20000, Food: 15000 },
+    emiTotal: 50000,
+    invInHand: 15000,
+  });
+  assert.equal(emiBig.title, "Largest share of outflow");
+  assert.equal(emiBig.group, "Loan EMIs");
+  assert.equal(emiBig.amount, 50000);
+  assert.equal(emiBig.number, "50.0%");
+  assert.equal(emiBig.tone, "watch");
+  assert.equal(emiBig.icon, "!");
+});

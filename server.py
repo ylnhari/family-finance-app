@@ -454,6 +454,15 @@ def ensure_demo_invest_data():
     # An old statement import (40 days), so the "out of date" cues are demoable too.
     demo_holdings = invest_store.load("holdings", default={})
     demo_holdings["wint-1"]["as_of"] = (date.today() - timedelta(days=40)).isoformat()
+    demo_holdings["wint-1"]["rows"][0].update({
+        "maturity_date": (date.today() + timedelta(days=365)).isoformat(),
+        "total_invested": 100000.0,
+        "ytm_pct": 11.0,
+        "principal_repayment_type": "At Maturity",
+        "next_cashflow_date": (date.today() + timedelta(days=45)).isoformat(),
+        "next_cashflow_amount": 917.0,
+        "expected_total_remaining": 111000.0,
+    })
     invest_store.save("holdings", demo_holdings)
     # Close date is seeded relative to now (~2 weeks out) so the demo IPO always
     # reads as a realistic "14d left", never a fixed far-future "26461d left".

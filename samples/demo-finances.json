@@ -1586,7 +1586,7 @@
       "assets": 11460000,
       "liabilities": 5668903,
       "inHand": 337840,
-      "outflow": 310941,
+      "outflow": 313441,
       "investments": 95000,
       "byGroup": {
         "Housing": 48500,
@@ -1594,7 +1594,8 @@
         "Transport": 11500,
         "Utilities": 6100,
         "Kids": 32000,
-        "Lifestyle": 4000
+        "Lifestyle": 4000,
+        "Health & Wellness": 2500
       }
     }
   ],
@@ -1622,12 +1623,12 @@
       "status": "funded",
       "fiMonth": "2042-04",
       "target": 56100000,
-      "netAssets": 846097,
-      "liabilities": 5723903,
+      "netAssets": 591097,
+      "liabilities": 5668903,
       "invested": 115160,
-      "cashLeft": 25899,
+      "cashLeft": 24399,
       "inHand": 337840,
-      "expenses": 136600
+      "expenses": 138100
     }
   ]
 }

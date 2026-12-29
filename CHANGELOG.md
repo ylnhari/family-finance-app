@@ -9,6 +9,11 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- Defects found by a 29 Dec audit on demo data: cost-share insight wording, Family Total mixing years,
+  unpriced-gold labels, phone layouts (cards, forms, Live Investments tables), Cards search focus,
+  input validation, loan messages, local dates, document delete errors, staleness boundary and demo data.
+
 ### Added
 - Bank, wallet and cash balances are shown with their update date and left out of every total.
 - FIRE: fields for school fees, parents' ages and how long to cover them. A school fee listed under

@@ -194,10 +194,11 @@ label.fld span{display:block;margin-bottom:4px}
 .pay-card{border-radius:14px;padding:16px 18px;color:#fff;position:relative;min-height:150px;display:flex;flex-direction:column;justify-content:space-between;box-shadow:var(--shadow)}
 .pay-card.closed{opacity:.55;filter:grayscale(.5)}
 .pay-card .pc-top{display:flex;justify-content:space-between;align-items:flex-start;gap:6px}
+.pay-card .pc-top>div:first-child{min-width:0;overflow-wrap:break-word}
 .pay-card .pc-name{font-weight:700;font-size:14.5px}
 .pay-card .pc-num{font-family:ui-monospace,Consolas,monospace;font-size:16px;letter-spacing:2px;margin:10px 0 6px}
 .pay-card .pc-row{display:flex;gap:16px;font-size:12px;opacity:.92}
-.pay-card .pc-actions{position:absolute;top:10px;right:10px;display:flex;gap:2px}
+.pay-card .pc-actions{display:flex;gap:2px;flex-shrink:0;margin:-4px -6px 0 0}
 .pay-card .pc-actions .icon-btn{color:rgba(255,255,255,.85)}
 .pay-card .pc-actions .icon-btn:hover{background:rgba(255,255,255,.2);color:#fff}
 .filter-bar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;align-items:center}
@@ -372,6 +373,9 @@ tr.row-cancelled td.row-actions{text-decoration:none;opacity:1}
   table.stack td:last-child:has(.icon-btn){display:flex;justify-content:flex-end}
   table.stack .inline-input{width:140px}
   table.stack td:first-child .inline-input.wide{width:100%}
+  .fld-row{grid-template-columns:1fr}
+  .modal-overlay{padding:3vh 10px}
+  .modal{padding:18px 14px}
 }
 @media(max-width:760px){
   .ledger-top{grid-template-columns:1fr}

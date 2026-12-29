@@ -521,6 +521,33 @@ class TestAnalysis(TempDataMixin):
         self.assertEqual([s["account"] for s in stale], ["wint-1"])
         self.assertGreaterEqual(stale[0]["days_stale"], 30)
 
+    def test_staleness_threshold_matches_across_analysis_bridge_and_overview(self):
+        from datetime import date, timedelta
+        from investlib import analysis, bridge, overview, store
+
+        today = date(2026, 6, 15)
+        accounts = [
+            {"id": "wint-1", "broker": "Wint Wealth", "broker_type": "wint",
+             "asset_class": "bonds", "label": "Bond 30", "owner": "Alex"},
+            {"id": "wint-2", "broker": "Wint Wealth", "broker_type": "wint",
+             "asset_class": "bonds", "label": "Bond 31", "owner": "Alex"},
+        ]
+        store.save("accounts", accounts)
+        holdings = {
+            "wint-1": {"as_of": (today - timedelta(days=30)).isoformat(), "source": "manual",
+                       "rows": [{"symbol": "B30", "quantity": 1, "avg_price": 100, "last_price": 100, "value": 100, "pnl_pct": 0.0}]},
+            "wint-2": {"as_of": (today - timedelta(days=31)).isoformat(), "source": "manual",
+                       "rows": [{"symbol": "B31", "quantity": 1, "avg_price": 100, "last_price": 100, "value": 100, "pnl_pct": 0.0}]},
+        }
+        store.save("holdings", holdings)
+
+        stale_analysis = [s["account"] for s in analysis.bonds_needing_refresh(today=today)]
+        stale_bridge = [r["investAccountId"] for r in bridge.live_rows(accounts, holdings, today.isoformat()) if r["stale"]]
+        stale_overview = [s["account"] for s in overview.build(today=today)["attention"]["stale"]]
+        self.assertEqual(stale_analysis, ["wint-2"])
+        self.assertEqual(stale_bridge, ["wint-2"])
+        self.assertEqual(stale_overview, ["wint-2"])
+
 
 def _make_xlsx(path: Path, sheet_name: str, rows: list) -> None:
     """Minimal single-sheet .xlsx (inline strings, no sharedStrings.xml) for testing xlsx_lite/wintwealth."""

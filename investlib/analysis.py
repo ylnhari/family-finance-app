@@ -71,7 +71,7 @@ def bonds_needing_refresh(today: date = None) -> list:
         if snapshot is None:
             continue
         days_stale = (today - date.fromisoformat(snapshot["as_of"])).days
-        if days_stale >= BOND_REFRESH_STALE_DAYS:
+        if days_stale > BOND_REFRESH_STALE_DAYS:
             stale.append({"account": acct_id, "label": acct["label"],
                           "as_of": snapshot["as_of"], "days_stale": days_stale})
     return stale

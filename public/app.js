@@ -232,7 +232,26 @@ const hiddenAttrs = () => hideValues ? 'type="password" readonly' : 'type="numbe
 const info = t => `<span class="info" title="${esc(t)}">ⓘ</span>`;
 /* date of birth helpers (DOB stored in DB.settings.personMeta[name].dob) */
 function personDob(name) { return (DB.settings.personMeta && DB.settings.personMeta[name] || {}).dob || null; }
-function personBirthYear(name) { const d = personDob(name); if (!d) return null; const y = new Date(d).getFullYear(); return isFinite(y) ? y : null; }
+function personBirthYear(name) {
+  const d = personDob(name);
+  if (!d) return null;
+  const m = /^(\d{4})(?:-(\d{2})-(\d{2}))?/.exec(String(d).trim());
+  if (m) return parseInt(m[1], 10);
+  const y = new Date(d).getFullYear();
+  return isFinite(y) ? y : null;
+}
+function personAge(dob, asOf = new Date()) {
+  if (!dob) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dob).trim());
+  if (!m) return null;
+  const by = parseInt(m[1], 10), bm = parseInt(m[2], 10), bd = parseInt(m[3], 10);
+  const now = asOf instanceof Date ? asOf : new Date(asOf);
+  if (isNaN(now)) return null;
+  let age = now.getFullYear() - by;
+  const mo = now.getMonth() + 1;
+  if (mo < bm || (mo === bm && now.getDate() < bd)) age--;
+  return age >= 0 ? age : null;
+}
 const MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 /* Day / Month / Year dropdowns — reliable for far-past dates (native date pickers aren't).
    Keyed by the person's index so element ids stay safe regardless of name. */
@@ -521,6 +540,7 @@ async function onInvestSynced() {
        and saving an unchanged copy over it would be refused as a conflict. */
     if (!await flushPendingSave()) throw new Error("unsaved changes could not be written; reload after checking them");
     await loadDB();          // re-fetch /api/data (server-owned liveSync rows included)
+    await loadLiveOverview(); // keep unassigned Live total in sync with /api/invest/overview
     render();
     saveIfFireHistoryMoved();
     toast("Live investment values updated");
@@ -798,6 +818,10 @@ function renderHomeWidget(id, totals) {
       extra = (trend.delta ? `<span class="${up ? "pos" : "neg"} small">${up ? "▲" : "▼"} ${esc(fmtMoney(Math.abs(trend.delta), true))} on last month</span>`
         : `<span class="small muted">No change on last month</span>`) + netWorthSpark(trend.points);
     }
+    const dupRows = findLikelyDuplicateRows(DB.portfolio);
+    if (dupRows.length) {
+      extra += `<span class="small home-stale">⚠ ${dupRows.length} possible duplicate${dupRows.length === 1 ? "" : "s"} in Portfolio</span>`;
+    }
     const tile = (label, value, note, tone = "", more = "") => `<div class="home-stat"><span class="home-stat-label">${label}</span>
       <b class="${hideValues ? "" : tone}">${esc(value)}</b><span class="small muted">${note}</span>${more}</div>`;
     return `<section class="home-widget home-stats" data-widget="netWorthTrend" style="--span:12">
@@ -977,7 +1001,11 @@ function renderHomeWidget(id, totals) {
     const rows = DB.portfolio.filter(p => p.liveSync).sort((a, b) => num(b.currentValue) - num(a.currentValue));
     const total = rows.reduce((s, p) => s + num(p.currentValue), 0);
     const max = Math.max(...rows.map(p => num(p.currentValue)), 1);
-    return homeCard(id, "Live investments", `<span>${esc(fmtMoney(total))}</span>${homeLink("live", "Open")}`,
+    const unassignedValue = liveOverview && Array.isArray(liveOverview.accounts)
+      ? liveOverview.accounts.filter(a => a.has_data && !a.owner).reduce((s, a) => s + num(a.value), 0)
+      : 0;
+    const unassignedNote = unassignedValue > 0 ? ` · +${esc(fmtMoney(unassignedValue))} unassigned in Live` : "";
+    return homeCard(id, "Live investments", `<span>${esc(fmtMoney(total))}${unassignedNote}</span>${homeLink("live", "Open")}`,
       rows.length ? `<div class="home-scroll">${rows.map(p => `<div class="home-mini">
           <div class="home-line"><span>${esc(p.category)} ${liveSyncBadge(p)}</span><span>${esc(fmtMoney(num(p.currentValue)))}</span></div>
           <div class="home-goal-progress"><i style="width:${hideValues ? 0 : (num(p.currentValue) / max * 100).toFixed(1)}%"></i></div></div>`).join("")}</div>`
@@ -1030,7 +1058,8 @@ function renderHomeWidget(id, totals) {
       if (!("targetAge" in fire.settings.plan) && !("targetAge" in fire.settings.edits)) delete inputs.targetAge;
       const out = FirePlanModel.planner(inputs), r = out.report, age = Math.round(out.target.age);
       primary = hideValues ? "Projection hidden" : out.fire ? `Free at ${Math.ceil(out.fire.age - 1e-6)}` : "Not reached by age 75";
-      secondary = hideValues ? "Target hidden" : `${fmtMoney(r.total)} needed to stop at ${age}, in today's money`;
+      const exclRE = !fire.settings.includeRealEstate && fire.mapping.excludedRealEstate > 0;
+      secondary = hideValues ? "Target hidden" : `${fmtMoney(r.total)} needed to stop at ${age}, in today's money${exclRE ? " · excl. real estate" : ""}`;
       if (!hideValues && r.total > 0) {
         /* Held today, after loans: the FIRE page's "What is yours after loans". */
         const p = out.inputs;
@@ -1084,6 +1113,16 @@ async function loadFoldSnapshot() {
     foldSnapshot = await response.json();
     if (currentPage === "dashboard") render();
   } catch (_) { /* the Fold add-on is optional */ }
+}
+
+let liveOverview = null;
+async function loadLiveOverview() {
+  try {
+    const response = await fetch("/api/invest/overview", { cache: "no-store" });
+    if (!response.ok) return;
+    liveOverview = await response.json();
+    if (currentPage === "dashboard") render();
+  } catch (_) { /* optional */ }
 }
 
 function customizeHomeWidgets() {
@@ -1200,20 +1239,26 @@ PAGES.income = () => {
 
   /* family-level totals */
   const familySummary = persons.length > 0 ? (() => {
-    const tots = persons.map(p => incomeTotalsForYear(selectedYearEntry(p) || latestYearEntry(p)));
+    const included = persons.map(p => ({ p, yr: selectedYearEntry(p) })).filter(x => x.yr);
+    const missing = persons.filter(p => !selectedYearEntry(p));
+    const tots = included.map(x => incomeTotalsForYear(x.yr));
     const fMonthlyInHand = tots.reduce((s, t) => s + t.inHand, 0);
     const fMonthlyCtc    = tots.reduce((s, t) => s + t.monthlyCtc, 0);
     const fYearlyCtc     = tots.reduce((s, t) => s + t.yearlyCtc + t.oneTimeBonus, 0);
     const fBonus         = tots.reduce((s, t) => s + t.totalBonus, 0);
+    const earnerNote = included.length
+      ? included.map(x => esc(x.p.name)).join(" + ")
+        + (missing.length ? ` (no ${incomeYear === null ? "salary" : esc(String(incomeYear))} data for ${missing.map(p => esc(p.name)).join(", ")})` : "")
+      : `No salary data for ${incomeYear === null ? "any year" : esc(String(incomeYear))}`;
     return `<div class="panel earner-head" style="margin-bottom:18px">
-      <h2 style="color:#fff;margin-bottom:12px">Family Total</h2>
+      <h2 style="color:#fff;margin-bottom:12px">Family Total${incomeYear !== null ? ` (${esc(String(incomeYear))})` : ""}</h2>
       <div class="grid kpis" style="margin-bottom:0">
         <div class="kpi"><div class="label">Monthly In-Hand</div><div class="value">${fmtMoney(fMonthlyInHand)}</div>
-          <div class="delta muted">${persons.map(p => esc(p.name)).join(" + ")}</div></div>
+          <div class="delta muted">${earnerNote}</div></div>
         <div class="kpi"><div class="label">Monthly CTC</div><div class="value">${fmtMoney(fMonthlyCtc)}</div></div>
         <div class="kpi"><div class="label">Yearly CTC (incl. bonus)</div><div class="value">${fmtMoney(fYearlyCtc)}</div></div>
         <div class="kpi"><div class="label">Annual Bonus</div><div class="value">${fmtMoney(fBonus)}</div>
-          <div class="delta muted">variable + one-time across all earners</div></div>
+          <div class="delta muted">variable + one-time across included earners</div></div>
       </div></div>`;
   })() : "";
 
@@ -1393,7 +1438,7 @@ function renamePersonEverywhere(from, to) {
   if (!from || !to || from === to) return;
   const move = (rows, key) => (rows || []).forEach(row => { if (row && row[key] === from) row[key] = to; });
   move(DB.portfolio, "owner"); move(DB.cards, "owner"); move(DB.gold, "person");
-  move(DB.expenses, "person"); move(DB.monthlyInvestments, "person");
+  move(DB.expenses, "person"); move(DB.monthlyInvestments, "person"); move(DB.ledgers, "person");
   const s = DB.settings;
   s.persons = [...new Set((s.persons || []).map(name => name === from ? to : name))];
   if (s.personMeta && s.personMeta[from]) { s.personMeta[to] = s.personMeta[from]; delete s.personMeta[from]; }
@@ -1440,11 +1485,18 @@ function delComp(pi, yi, ci) { DB.income.persons[pi].salaryYears[yi].components.
 function delDed(pi, yi, ci) { DB.income.persons[pi].salaryYears[yi].deductions.splice(ci, 1); save(); render(); }
 function updVariable(pi, yi, field, val) {
   const yr = DB.income.persons[pi].salaryYears[yi];
-  if (field === "variablePctEarned") {
-    yr.variablePctEarned = val.trim() === "" ? null : num(val);
-  } else {
-    yr[field] = num(val);
+  const raw = String(val == null ? "" : val).trim();
+  if (field === "variablePctEarned" && raw === "") {
+    yr.variablePctEarned = null;
+    save(); render(); return;
   }
+  const r = validAmount(raw);
+  if (!r.ok || r.n > 100) {
+    toast("Enter a valid percentage between 0 and 100", true);
+    render();
+    return;
+  }
+  yr[field] = r.n;
   save(); render();
 }
 function updOneTimeBonus(pi, yi, val) {
@@ -1695,7 +1747,7 @@ function salaryGrowthChart(persons) {
         ${xLabels}${seriesSVG}
       </svg>
     </div>
-    <div class="legend" style="padding-left:${PL}px">${legend}</div>
+    <div class="legend" style="padding-left:${narrow ? 0 : PL}px">${legend}</div>
     <div class="grid kpis" style="margin-top:12px">${growthKpis}</div>
   </div>`;
 }
@@ -1837,10 +1889,10 @@ PAGES.expenses = () => {
     <div class="kpi"><div class="label">Monthly Surplus</div><div class="value ${surplus >= 0 ? "pos" : "neg"}">${fmtMoney(surplus)}</div>
       <div class="delta muted">${surplus < 0 ? "overspending in-hand" : "after all outflow"}</div></div>
   </div>
-  <div class="panel"><h2>Where Your In-Hand Goes</h2>
+  <div class="panel"><h2>Where Your In-Hand Goes${surplus < 0 ? ' <span class="small muted" style="font-weight:400">(% of outflow)</span>' : ""}</h2>
     <div class="grid two-col" style="align-items:center">
       <div>${stackedBar(allocSegs, { total: allocTotal })}
-        ${surplus < 0 ? `<p class="small neg mt">⚠ Outflow exceeds in-hand by ${fmtMoney(-surplus)}.</p>` : ""}</div>
+        ${surplus < 0 ? `<p class="small neg mt">⚠ Outflow exceeds in-hand by ${fmtMoney(-surplus)} — bar shares are % of outflow.</p>` : ""}</div>
       <div style="text-align:center">${gaugeArc(savingsRate, fmtPct(savingsRate), "of in-hand kept", gaugeColor)}
         <div class="small muted" style="margin-top:4px">Investments + surplus vs in-hand income</div></div>
     </div>
@@ -2080,6 +2132,13 @@ PAGES.portfolio = () => {
 
   /* ---- combined performance ---- */
   const totInv = pt.inv + gg.inv, totCur = pt.cur + gold, totGain = pt.cur - pt.inv + gg.gain;
+  const unpricedGoldValue = gold - pricedGold;
+  const unpricedGoldGrams = DB.gold
+    .filter(g => !(g.purchasePrice !== null && g.purchasePrice !== undefined && num(g.purchasePrice) > 0))
+    .reduce((s, g) => s + num(g.grams), 0);
+  const unpricedGoldNote = unpricedGoldValue > 0
+    ? `${fmtNum(unpricedGoldGrams)} g / ${fmtMoney(unpricedGoldValue, true)} without buy price excluded from cost & gain`
+    : "";
   const holdingGains = countedHoldings(DB.portfolio).map(p => ({ label: p.category, value: num(p.currentValue) - num(p.invested) }))
     .filter(x => x.value !== 0).sort((a, b) => b.value - a.value);
 
@@ -2108,7 +2167,7 @@ PAGES.portfolio = () => {
   });
 
   return pageHead("Portfolio",
-    `Current <b>${fmtMoney(totCur)}</b> (incl. gold) on invested ${fmtMoney(totInv)}`,
+    `Current <b>${fmtMoney(totCur)}</b> (incl. gold) on invested ${fmtMoney(totInv)}${unpricedGoldNote ? ` · <span class="muted">${unpricedGoldNote}</span>` : ""}`,
     `<button class="btn" onclick="addHolding()">+ Add Holding</button>
      <button class="btn secondary" onclick="addGold()">+ Add Gold</button>`) +
   (DB.liveRowsError ? `<div class="page-note warn">⚠&nbsp;<div><b>Live investment sync issue:</b> ${esc(DB.liveRowsError)} — showing the last values we have.</div></div>` : "") +
@@ -2125,7 +2184,7 @@ PAGES.portfolio = () => {
     <div class="panel"><h2>Physical Gold by Person</h2>${
       goldPersonItems.length ? donutChart(goldPersonItems) : '<div class="empty">No gold entries yet</div>'}</div>
     <div class="panel"><h2>Invested vs Current by Class</h2>${
-      compareBars(classCompare, "Invested", "Current value")}</div>
+      compareBars(classCompare, "Invested", "Current value")}${unpricedGoldNote ? `<p class="small muted mt">${unpricedGoldNote}.</p>` : ""}</div>
   </div>` +
 
   owners.map(o => {
@@ -2198,10 +2257,10 @@ PAGES.portfolio = () => {
     <h2>Investment Performance</h2>
     <div class="grid kpis" style="margin-bottom:18px">
       <div class="kpi"><div class="label">Total Invested</div><div class="value">${fmtMoney(totInv)}</div>
-        <div class="delta muted">portfolio + priced gold</div></div>
+        <div class="delta muted">portfolio + priced gold${unpricedGoldValue > 0 ? " (unpriced gold excl.)" : ""}</div></div>
       <div class="kpi"><div class="label">Current Value</div><div class="value">${fmtMoney(totCur)}</div></div>
       <div class="kpi"><div class="label">Total Gain</div><div class="value ${totGain >= 0 ? "pos" : "neg"}">${fmtMoney(totGain)}</div>
-        <div class="delta muted">${totInv ? fmtPct(totGain / totInv) + " overall return" : ""}</div></div>
+        <div class="delta muted">${totInv ? fmtPct(totGain / totInv) + " overall return" : ""}${unpricedGoldValue > 0 ? (totInv ? " · " : "") + "excl. " + fmtMoney(unpricedGoldValue, true) + " unpriced gold" : ""}</div></div>
       <div class="kpi"><div class="label">Gold Gain</div><div class="value ${gg.gain >= 0 ? "pos" : "neg"}">${gg.inv ? fmtMoney(gg.gain) : "–"}</div>
         <div class="delta muted">${gg.inv ? fmtPct(gg.gain / gg.inv) + " on priced gold" : "no buy price set"}</div></div>
     </div>
@@ -2244,7 +2303,11 @@ function editHolding(i) {
   });
 }
 const todayStamp = () => new Date().toLocaleDateString("en-CA");
-function updHolding(i, f, val) { DB.portfolio[i][f] = num(val); DB.portfolio[i].updatedOn = todayStamp(); save(); render(); }
+function updHolding(i, f, val) {
+  const r = validAmount(val);
+  if (!r.ok) { toast("Enter a valid non-negative number", true); render(); return; }
+  DB.portfolio[i][f] = r.n; DB.portfolio[i].updatedOn = todayStamp(); save(); render();
+}
 function delHolding(i) {
   confirmModal(`Delete "${DB.portfolio[i].category}" (${DB.portfolio[i].owner || "Family"})?`, () => { DB.portfolio.splice(i, 1); save(); render(); });
 }
@@ -2263,7 +2326,13 @@ function addGold() {
   });
 }
 function updGold(i, f, val) {
-  DB.gold[i][f] = (val === null || val === "null" || val === "") ? null : num(val);
+  if (val === null || val === "null" || String(val).trim() === "") {
+    DB.gold[i][f] = null;
+  } else {
+    const r = validAmount(val);
+    if (!r.ok) { toast("Enter a valid non-negative number", true); render(); return; }
+    DB.gold[i][f] = r.n;
+  }
   save(); render();
 }
 function delGold(i) { confirmModal(`Remove ${DB.gold[i].person}'s gold entry?`, () => { DB.gold.splice(i, 1); save(); render(); }); }
@@ -2306,7 +2375,7 @@ PAGES.loans = () => {
   const totEMI = act.reduce((s, [L]) => s + loanState(L).emi, 0);
   return pageHead("Loans & Debts",
     `Outstanding <b>${fmtMoney(totBal)}</b> across ${act.length} active loan(s) · ${fmtMoney(totEMI)}/month in EMIs
-     <br><span class="muted">As of ${fmtDate(new Date().toISOString())} — EMIs paid, balances and months left update automatically from each loan's start date</span>`,
+     <br><span class="muted">As of ${fmtDate(new Date())} — EMIs paid, balances and months left update automatically from each loan's start date</span>`,
     `<button class="btn" onclick="addLoanFull()">+ New Loan</button>
      <button class="btn secondary" onclick="addLoanMidway()">+ Add Existing Loan (midway)</button>
      <button class="btn ghost" onclick="emiCalculator()">EMI Calculator</button>`) +
@@ -2374,7 +2443,13 @@ function recordPrepayment(i) {
     L.prepayments.sort((a, b) => a.month - b.month);
     closeModal(); save(); render();
     const newSt = loanState(L);
-    toast(`Prepayment recorded. New payoff in ${newSt.remMonths} months, interest saved ~${fmtMoney(st.totalInterest - newSt.totalInterest)}`);
+    const ppMonth = num(v.month);
+    const savedInt = fmtMoney(st.totalInterest - newSt.totalInterest);
+    const nextRow = newSt.sched.rows[ppMonth];
+    const newEmi = nextRow ? nextRow.due : newSt.emi;
+    toast(v.adjustMode === "emi"
+      ? `Prepayment recorded. New EMI ~${fmtMoney(newEmi)}/mo, interest saved ~${savedInt}`
+      : `Prepayment recorded. New payoff in ${newSt.remMonths} months, interest saved ~${savedInt}`);
   }, { note: "Prepayment is applied at the end of the specified EMI month. All schedules and balances update automatically." });
 }
 function addLoanFull() {
@@ -2382,7 +2457,7 @@ function addLoanFull() {
     { name: "name", label: "Loan name", required: true },
     { type: "row", fields: [
       { name: "lender", label: "Lender / bank (optional)", type: "combo", listKey: "lenders", allowEmpty: true },
-      { name: "startDate", label: "First EMI month", type: "month", value: new Date().toISOString().slice(0, 7) }]},
+      { name: "startDate", label: "First EMI month", type: "month", value: todayStamp().slice(0, 7) }]},
     { type: "row", fields: [
       { name: "principal", label: "Principal amount", type: "number", step: "any", required: true },
       { name: "annualRate", label: "Interest rate % p.a.", type: "number", step: "any", required: true }]},
@@ -2412,7 +2487,7 @@ function addLoanMidway() {
     const outstanding = outstandingFromEMI(num(v.emi), rate, num(v.remMonths));
     DB.loans.push({ id: uid(), name: v.name, lender: v.lender,
       principal: Math.round(outstanding), annualRate: rate, tenureMonths: num(v.remMonths),
-      emi: num(v.emi), startDate: new Date().toISOString().slice(0, 7) + "-01",
+      emi: num(v.emi), startDate: todayStamp().slice(0, 7) + "-01",
       status: "active", notes: v.notes, addedMidway: true });
     closeModal(); save(); render();
     toast("Outstanding principal computed: " + fmtMoney(outstanding));
@@ -2459,7 +2534,7 @@ function showAmort(i, extraMonthly) {
   const st = loanState(L);
   const base = amortSchedule(num(L.principal), num(L.annualRate), num(L.tenureMonths), st.baseEMI || null, 0, L.prepayments);
   const what = extraMonthly ? amortSchedule(num(L.principal), num(L.annualRate), num(L.tenureMonths), st.baseEMI || null, extraMonthly, L.prepayments) : base;
-  const saved = base.totalInterest - what.totalInterest;
+  const saved = !what.diverges && !base.diverges ? base.totalInterest - what.totalInterest : 0;
   const shownRows = what.rows.slice(0, amortLimit);
   const rest = what.rows.length - shownRows.length;
   const rows = shownRows.map(r => `
@@ -2470,14 +2545,18 @@ function showAmort(i, extraMonthly) {
   const more = rest > 0
     ? `<div class="load-more"><button class="btn ghost" onclick="amortMore(${i})">Show ${Math.min(AMORT_PAGE, rest)} more · ${rest} remaining</button></div>`
     : "";
+  const divergeWarn = what.diverges
+    ? `<div class="page-note warn">⚠&nbsp;<div>EMI is lower than first month's interest — loan never pays off. Increase the EMI or add an extra monthly payment.</div></div>`
+    : "";
   openModal(`
     <h3>Amortization — ${esc(L.name)}</h3>
+    ${divergeWarn}
     <div class="loan-meta" style="margin-top:0">
       <div><span>EMI</span><b>${fmtMoney(st.emi)}</b></div>
-      <div><span>Months</span><b>${what.months}</b></div>
-      <div><span>Total Interest</span><b>${fmtMoney(what.totalInterest)}</b></div>
-      <div><span>Total Paid</span><b>${fmtMoney(num(L.principal) + what.totalInterest)}</b></div>
-      ${extraMonthly ? `<div><span>Interest Saved</span><b class="pos">${fmtMoney(saved)}</b></div>
+      <div><span>Months</span><b>${what.diverges ? "—" : what.months}</b></div>
+      <div><span>Total Interest</span><b>${what.diverges ? "—" : fmtMoney(what.totalInterest)}</b></div>
+      <div><span>Total Paid</span><b>${what.diverges ? "—" : fmtMoney(num(L.principal) + what.totalInterest)}</b></div>
+      ${extraMonthly && !what.diverges && !base.diverges ? `<div><span>Interest Saved</span><b class="pos">${fmtMoney(saved)}</b></div>
       <div><span>Months Saved</span><b class="pos">${base.months - what.months}</b></div>` : ""}
     </div>
     <div class="mb" style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap">
@@ -2666,7 +2745,7 @@ function ledgerTxFields(tx) {
   tx = tx || {};
   return [
     { type: "row", fields: [
-      { name: "date", label: "Date", type: "date", value: tx.date || new Date().toISOString().slice(0, 10), required: true },
+      { name: "date", label: "Date", type: "date", value: tx.date || todayStamp(), required: true },
       { name: "type", label: "Type", type: "select", value: tx.type || "debit",
         options: [["debit", "Debit — I paid for them"], ["credit", "Credit — they repaid"]] }]},
     { type: "row", fields: [
@@ -2719,7 +2798,7 @@ PAGES.goals = () => {
     const emi = num(g.emi) || (num(g.loanAmount) && num(g.tenureMonths) ? calcEMI(num(g.loanAmount), num(g.interest), num(g.tenureMonths)) : 0);
     const funding = goalFunding(g);
     const fundingText = g.fulfilled
-      ? "100% funded"
+      ? (funding.hasSavings && funding.target > 0 && funding.saved >= funding.target ? "100% funded" : "Fulfilled")
       : (funding.hasSavings ? `${fmtPct(funding.funded)} funded` : "No savings recorded");
     return `<tr>
       <td><b>${esc(g.name)}</b><div class="small muted">${esc(g.type || "")}</div></td>
@@ -2806,7 +2885,7 @@ async function refreshGoalPrice(i) {
       return;
     }
     g.currentMarketValue = j.price;
-    g.lastPriceFetch = new Date().toISOString().slice(0, 10);
+    g.lastPriceFetch = todayStamp();
     save(); render();
     toast(`Price updated to ${fmtMoney(j.price)} via ${j.model}`);
   } catch (e) {
@@ -2818,7 +2897,7 @@ async function refreshGoalPrice(i) {
 function goalToLoan(i) {
   const g = DB.goals[i];
   DB.loans.push({ id: uid(), name: g.name, principal: num(g.loanAmount), annualRate: num(g.interest),
-    tenureMonths: num(g.tenureMonths), emi: null, startDate: new Date().toISOString().slice(0, 7) + "-01",
+    tenureMonths: num(g.tenureMonths), emi: null, startDate: todayStamp().slice(0, 7) + "-01",
     status: "active", notes: "Created from goal", addedMidway: false });
   g.fulfilled = true;
   save(); navigate("loans"); toast("Loan created from goal");
@@ -2838,6 +2917,23 @@ function maskNum(n) {
   return "•••• •••• •••• " + digits.slice(-4);
 }
 function groupDigits(n) { return String(n || "").replace(/\s+/g, "").replace(/(.{4})/g, "$1 ").trim(); }
+function fmtCardExpiry(expiry) {
+  const m = /^(\d{4})-(\d{2})/.exec(String(expiry || "").trim());
+  if (m) {
+    const mo = parseInt(m[2], 10);
+    if (mo >= 1 && mo <= 12) return `${MONTH_ABBR[mo - 1]} ${m[1]}`;
+  }
+  return expiry ? esc(expiry) : "–";
+}
+function setCardSearch(value, selectionStart = String(value || "").length) {
+  cardFilter.q = String(value || "");
+  render();
+  const input = el("#cardSearch");
+  if (input) {
+    input.focus();
+    input.setSelectionRange(selectionStart, selectionStart);
+  }
+}
 PAGES.cards = () => {
   const owners = [...new Set(DB.cards.map(c => c.owner).filter(Boolean))];
   const types = [...new Set(DB.cards.map(c => c.type).filter(Boolean))];
@@ -2863,18 +2959,18 @@ PAGES.cards = () => {
       <div class="pc-top"><div>
         <div class="pc-name">${esc(c.name)}</div>
         <div class="small" style="opacity:.85">${esc((c.bank || "").trim() || NO_BANK)} · ${esc(c.type || "")}${c.variant ? " · " + esc(c.variant) : ""}${c.variantSubType ? " " + esc(c.variantSubType) : ""}</div>
-      </div></div>
+      </div>
       <div class="pc-actions">
         <button class="icon-btn" title="${r ? "Hide" : "Reveal"} details" onclick="toggleReveal(${jsArg(c.id)})">${r ? "🙈" : "👁"}</button>
         <button class="icon-btn" title="Copy number" onclick="copyCardNum(${i})">⧉</button>
         <button class="icon-btn" title="Edit" onclick="editCard(${i})">✎</button>
         <button class="icon-btn" title="${c.status === "closed" ? "Reactivate" : "Deactivate"}" onclick="toggleCardStatus(${i})">${c.status === "closed" ? "↺" : "⊘"}</button>
         <button class="icon-btn" title="Delete" onclick="delCard(${i})">✕</button>
-      </div>
+      </div></div>
       <div>
         <div class="pc-num">${r ? esc(groupDigits(c.number)) : maskNum(c.number)}</div>
         <div class="pc-row">
-          <span>EXP ${r ? fmtDate(c.expiry).replace(/\s\d+,/, "") : "••/••"}</span>
+          <span>EXP ${r ? fmtCardExpiry(c.expiry) : "••/••"}</span>
           <span>CVV ${r && c.cvv ? esc(c.cvv) : "•••"}</span>
           ${c.pin ? `<span>PIN ${r ? esc(c.pin) : "••••"}</span>` : ""}
           ${num(c.fees) ? `<span>Fee ${fmtMoney(num(c.fees))}</span>` : "<span>Free</span>"}
@@ -2899,7 +2995,7 @@ PAGES.cards = () => {
       <option value="active"${cardFilter.status === "active" ? " selected" : ""}>Active</option>
       <option value="closed"${cardFilter.status === "closed" ? " selected" : ""}>Closed</option>
       <option value=""${cardFilter.status === "" ? " selected" : ""}>All</option></select>
-    <input placeholder="Search…" value="${esc(cardFilter.q)}" oninput="cardFilter.q=this.value;render()" style="max-width:180px">
+    <input id="cardSearch" placeholder="Search…" value="${esc(cardFilter.q)}" oninput="setCardSearch(this.value,this.selectionStart)" style="max-width:180px">
   </div>
   <div class="grid card-grid">${cardsPaged.html || '<div class="empty">No cards match the filter.</div>'}</div>${cardsPaged.footer}`;
 };
@@ -2959,15 +3055,11 @@ function delCard(i) {
 /* ================= DOCUMENTS ================= */
 let serverFiles = [];
 PAGES.documents = () => {
-  const linkedLabel = d => {
-    if (d.linkedType === "loan") { const L = DB.loans.find(x => x.id === d.linkedId); return L ? "Loan: " + L.name : ""; }
-    return "";
-  };
   return pageHead("Documents & Links", "Store financial files (statements, policies, agreements) or links to them",
     `<button class="btn" onclick="addDocument()">+ Add Link / Note</button>`) + `
   <div class="panel">
     <div class="drop-zone" id="dropZone">📁 Click or drop files here to upload<br>
-      <span class="small">Saved into your data folder (data/files/) — travels with your data</span></div>
+      <span class="small">Saved into your data folder (files/) — travels with your data</span></div>
     <input type="file" id="fileInput" multiple style="display:none">
     <div id="docList"></div>
   </div>`;
@@ -3021,9 +3113,18 @@ async function uploadFiles(files) {
 }
 async function deleteServerFile(name) {
   confirmModal(`Delete file "${name}" from your data folder?`, async () => {
-    await fetch("/api/files/" + encodeURIComponent(name), { method: "DELETE" });
-    DB.documents = DB.documents.filter(d => !(d.type === "file" && d.ref === name));
-    save(); await refreshDocList(); render();
+    try {
+      const r = await fetch("/api/files/" + encodeURIComponent(name), { method: "DELETE" });
+      if (!r.ok) {
+        let err = r.status;
+        try { const j = await r.json(); if (j && j.error) err = j.error; } catch (_) {}
+        throw new Error(err);
+      }
+      DB.documents = DB.documents.filter(d => !(d.type === "file" && d.ref === name));
+      save(); await refreshDocList(); render();
+    } catch (e) {
+      toast("Delete failed: " + e.message, true);
+    }
   });
 }
 function addDocument(preset) {
@@ -3062,8 +3163,8 @@ PAGES.settings = () => {
       ${DB.settings.persons.length ? `<div class="table-wrap mb"><table>
         <thead><tr><th>Name</th><th>Date of birth</th><th class="num">Age</th><th style="width:40px"></th></tr></thead>
         <tbody>${DB.settings.persons.map((p, i) => {
-          const dob = personDob(p), by = personBirthYear(p);
-          const age = by ? new Date().getFullYear() - by : null;
+          const dob = personDob(p);
+          const age = personAge(dob);
           return `<tr><td><b>${esc(p)}</b></td>
             <td>${dobPickerHTML(i)}</td>
             <td class="num muted">${age != null ? age + " yrs" : "—"}</td>
@@ -3073,8 +3174,8 @@ PAGES.settings = () => {
       <p class="muted small mt">People appear as owners for portfolio, cards and investments. Add a date of birth to enable age-based maturities.</p>
     </div>
     <div class="panel"><h2>Backup & Restore <button class="btn small" onclick="backupNow()">🗄 Backup now</button></h2>
-      <p class="muted small mb">All data lives in <b>data/finances.json</b> (plus uploaded files in data/files/).
-      <b>Automatic:</b> the first time you save anything each day, a snapshot is stored in data/backups/ (last 14 daily backups kept).
+      <p class="muted small mb">All data lives in <b>finances.json</b> inside your data folder (plus uploaded files in its files/ subfolder).
+      <b>Automatic:</b> the first time you save anything each day, a snapshot is stored in backups/ (last 14 daily backups kept).
       <b>Manual:</b> click "Backup now" anytime — manual backups are never auto-deleted. Restore replaces current data (a safety backup is taken first).</p>
       <div id="bakList" class="mb"><div class="empty">Loading backups…</div></div>
       <button class="btn secondary" onclick="exportData()">⬇ Export data (JSON)</button>
@@ -3082,7 +3183,7 @@ PAGES.settings = () => {
       <input type="file" id="importFile" accept=".json" style="display:none" onchange="importData(this.files[0])">
     </div>
     <div class="panel"><h2>Danger Zone</h2>
-      <p class="muted small mb">Wipes every record from the data file (a dated backup is kept in data/backups/).</p>
+      <p class="muted small mb">Wipes every record from the data file (a dated backup is kept in your data folder's backups/).</p>
       <button class="btn danger" onclick="wipeData()">Erase all data</button>
     </div>
   </div>`;
@@ -3162,7 +3263,7 @@ function delPerson(i) {
 function exportData() {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([JSON.stringify(DB, null, 2)], { type: "application/json" }));
-  a.download = "finances-export-" + new Date().toISOString().slice(0, 10) + ".json";
+  a.download = "finances-export-" + todayStamp() + ".json";
   a.click();
   toast("Exported");
 }
@@ -3180,7 +3281,7 @@ function importData(file) {
   rd.readAsText(file);
 }
 function wipeData() {
-  confirmModal("Erase ALL data? A dated backup will remain in data/backups/.", () => {
+  confirmModal("Erase ALL data? A dated backup will remain in your data folder's backups/.", () => {
     const name = DB.settings.appName;
     DB = { schemaVersion: 1, settings: { appName: name, currency: "INR", locale: "en-IN", persons: [], locations: [] },
       income: { persons: [] }, expenses: [], monthlyInvestments: [], portfolio: [], gold: [], loans: [], goals: [], cards: [], documents: [], snapshots: [], fireHistory: [] };
@@ -3218,6 +3319,7 @@ els("#nav button").forEach(b => b.onclick = () =>
   b.dataset.href ? (window.location.href = b.dataset.href) : navigate(b.dataset.page));
 loadDB().then(() => {
   loadFoldSnapshot();
+  loadLiveOverview();
   el("#brandName").textContent = DB.settings.appName || "Family Finance";
   if (DB.settings.lastUpdated) el("#lastUpdated").textContent = "Updated " + fmtDateTime(DB.settings.lastUpdated);
   syncHideValuesBtn();

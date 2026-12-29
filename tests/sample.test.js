@@ -10,7 +10,7 @@ const { loanState, incomeTotalsForYear, computeGoldGain, maturityInfo,
         ledgerNet, ledgerCashback, ledgerTotals,
         findLikelyDuplicateRows } = require("../public/finance-math.js");
 const { computeHomeInsights, computeHomeTotals, computeNetWorthTrend,
-        topSpendingGroups } = require("../public/insights.js");
+        topSpendingGroups, biggestCostSectionInsight } = require("../public/insights.js");
 
 const SAMPLE = path.join(__dirname, "..", "samples", "demo-finances.json");
 const DB = JSON.parse(fs.readFileSync(SAMPLE, "utf8"));
@@ -235,4 +235,31 @@ test("sample: pot notes and every home card's page have demo records", () => {
   const demo = require("../samples/demo-finances.json");
   assert.ok(demo.settings.fire.potNotes.health.length);
   for (const key of ["cards", "documents", "ledgers"]) assert.ok(demo[key].length, key);
+});
+
+test("sample: biggestCostSectionInsight reports the truly largest component of outflow", () => {
+  const totals = computeHomeTotals(DB);
+  const big = biggestCostSectionInsight(totals);
+  assert.ok(big);
+  const candidates = [...Object.values(totals.byGroup), totals.emiTotal, totals.invInHand];
+  assert.equal(big.amount, Math.max(...candidates));
+  assert.equal(big.group, "Investments");
+});
+
+test("sample: latest snapshot and fireHistory agree with current expenses and liabilities", () => {
+  const Fire = require("../public/fire-model.js");
+  const totals = computeHomeTotals(DB);
+  const lastSnap = DB.snapshots[DB.snapshots.length - 1];
+  const lastFire = DB.fireHistory[DB.fireHistory.length - 1];
+  assert.equal(lastSnap.month, lastFire.month);
+  const groupSum = Object.values(lastSnap.byGroup).reduce((s, v) => s + v, 0);
+  assert.equal(groupSum, totals.pureExpenses);
+  const expectedOutflow = totals.pureExpenses + totals.invInHand + totals.emiTotal;
+  assert.ok(Math.abs(lastSnap.outflow - expectedOutflow) <= 1, `${lastSnap.outflow} ≈ ${expectedOutflow}`);
+  assert.equal(lastSnap.liabilities, lastFire.liabilities);
+  assert.equal(lastFire.expenses, totals.pureExpenses);
+  const expectedCashLeft = totals.inHand - totals.pureExpenses - totals.invInHand - totals.emiTotal;
+  assert.ok(Math.abs(lastFire.cashLeft - expectedCashLeft) <= 1, `${lastFire.cashLeft} ≈ ${expectedCashLeft}`);
+  const realEstate = DB.portfolio.filter(Fire.isRealEstate).reduce((s, r) => s + num(r.currentValue), 0);
+  assert.equal(lastFire.netAssets, (lastSnap.assets - realEstate) - lastFire.liabilities);
 });

@@ -405,17 +405,22 @@ function emiLoadInsight(totals, opts) {
 
 function biggestCostSectionInsight(totals, opts) {
   if (!totals || totals.outflow <= 0) return null;
-  const entries = Object.entries(totals.byGroup || {})
+  const entries = [
+    ...Object.entries(totals.byGroup || {}),
+    ["Loan EMIs", totals.emiTotal],
+    ["Investments", totals.invInHand],
+  ]
     .filter(([, v]) => _fm.num(v) > 0)
-    .sort((a, b) => b[1] - a[1]);
+    .sort((a, b) => _fm.num(b[1]) - _fm.num(a[1]));
   if (!entries.length) return null;
-  const [group, amount] = entries[0];
+  const [group, rawAmount] = entries[0];
+  const amount = _fm.num(rawAmount);
   const share = amount / totals.outflow;
   const fmt = _makeFmt(opts);
-  const tone = share > 0.45 ? "watch" : "neutral";
+  const tone = group !== "Investments" && share > 0.45 ? "watch" : "neutral";
   return _insightCard({
     id: "top-section",
-    title: "Biggest cost section",
+    title: "Largest share of outflow",
     number: fmt.pct(share),
     badge: group,
     value: share,
