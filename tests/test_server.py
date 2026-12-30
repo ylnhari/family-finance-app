@@ -127,7 +127,7 @@ def _boot_inprocess_server(data_dir, port):
     import config as invest_config
     srv.DATA_DIR = os.path.abspath(data_dir)
     srv.ensure_data()
-    iapi.set_finances_hooks(srv._finances_persons, srv._finances_add_person)
+    iapi.set_finances_hooks(srv._finances_persons, srv._finances_add_person, srv._finances_gold)
     invest_config.DATA_DIR = Path(srv.DATA_DIR) / "invest"
     invest_config.IMPORTS_DIR = Path(srv.DATA_DIR) / "imports"
     invest_config.RUNTIME_PORT = port
@@ -940,6 +940,15 @@ class DemoModeTests(unittest.TestCase):
         self.assertEqual([u["account"] for u in att["unassigned"]], ["manual-1"])
         self.assertEqual(att["ipos"]["to_decide"], 1)
         self.assertEqual(att["sync_failing"], [])
+        # Demo finances.json includes physical gold (priced + estimated + unpriced);
+        # /api/invest/overview and /api/invest/summary include it with estimate metadata
+        # and exclude it from `accounts` so the dashboard Live widget never double-counts it.
+        self.assertIn("gold", ov)
+        self.assertGreater(ov["gold"]["current"], 0)
+        self.assertEqual(ov["total"]["estimated_count"], 1)
+        self.assertEqual(ov["total"]["unpriced_gold_count"], 1)
+        self.assertFalse(any(a["asset_class"] == "gold" for a in ov["accounts"]))
+        self.assertEqual(summary["per_asset_class"]["gold"], ov["gold"]["current"])
 
     def test_invest_page_has_the_front_page_sections_and_keeps_the_management_ui(self):
         with urllib.request.urlopen(self.base + "/invest") as resp:

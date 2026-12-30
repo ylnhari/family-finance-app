@@ -268,16 +268,76 @@ function incomeTotalsForYear(yr) {
   };
 }
 
-/* physical-gold gain — only counts entries that have a purchase price recorded */
-function computeGoldGain(goldArr) {
-  let cur = 0, inv = 0;
+/* physical-gold helpers.
+   Three distinct states for a gold row:
+   - unpriced:  no current per-gram value -> shown as unpriced, never zero; excluded from totals
+   - estimated: has current value, no buy price -> counted at today's value with zero gain (estimate)
+   - priced:    has current value AND buy price -> real cost basis & gain
+   Gains and return percentages use only rows with a real buy price so estimates never dilute returns. */
+function _hasPositiveNumber(v) {
+  if (v === null || v === undefined || String(v).trim() === "") return false;
+  return num(v) > 0;
+}
+function goldRowStatus(g) {
+  const grams = Math.max(0, num(g && g.grams));
+  if (!g || !_hasPositiveNumber(g.perGramValue)) {
+    return { status: "unpriced", grams, cur: null, inv: null, gain: null };
+  }
+  const cur = grams * num(g.perGramValue);
+  if (!_hasPositiveNumber(g.purchasePrice)) {
+    return { status: "estimated", grams, cur, inv: cur, gain: 0 };
+  }
+  const inv = grams * num(g.purchasePrice);
+  return { status: "priced", grams, cur, inv, gain: cur - inv };
+}
+function computeGoldTotals(goldArr) {
+  let pricedCur = 0, pricedInv = 0, pricedGrams = 0, pricedCount = 0;
+  let estimatedCur = 0, estimatedGrams = 0, estimatedCount = 0;
+  let unpricedGrams = 0, unpricedCount = 0;
+  let totalGrams = 0;
   (goldArr || []).forEach(g => {
-    if (g.purchasePrice !== null && g.purchasePrice !== undefined && num(g.purchasePrice) > 0) {
-      cur += num(g.grams) * num(g.perGramValue);
-      inv += num(g.grams) * num(g.purchasePrice);
+    if (!g) return;
+    const s = goldRowStatus(g);
+    totalGrams += s.grams;
+    if (s.status === "priced") {
+      pricedCur += s.cur;
+      pricedInv += s.inv;
+      pricedGrams += s.grams;
+      pricedCount++;
+    } else if (s.status === "estimated") {
+      estimatedCur += s.cur;
+      estimatedGrams += s.grams;
+      estimatedCount++;
+    } else {
+      unpricedGrams += s.grams;
+      unpricedCount++;
     }
   });
-  return { cur, inv, gain: cur - inv };
+  const pricedGain = pricedCur - pricedInv;
+  const cur = pricedCur + estimatedCur;
+  const inv = pricedInv + estimatedCur;
+  return {
+    cur,
+    inv,
+    gain: pricedGain,
+    pricedCur,
+    pricedInv,
+    pricedGain,
+    pricedGrams,
+    pricedCount,
+    estimatedCur,
+    estimatedGrams,
+    estimatedCount,
+    unpricedGrams,
+    unpricedCount,
+    totalGrams,
+    returnPct: pricedInv > 0 ? pricedGain / pricedInv : null,
+  };
+}
+/* physical-gold gain — only counts entries that have both a current rate and a purchase price */
+function computeGoldGain(goldArr) {
+  const t = computeGoldTotals(goldArr);
+  return { cur: t.pricedCur, inv: t.pricedInv, gain: t.pricedGain };
 }
 function computeGoldInvested(goldArr) { return computeGoldGain(goldArr).inv; }
 
@@ -302,28 +362,44 @@ function maturityInfo(h, birthYear, nowYear) {
      amount, cashbackMode:"fixed"|"percent", cashback, extraCharges, cancelled, notes }
    Sign convention for the running balance = "what the other person owes you":
      debit  (you paid on their behalf)  -> +(amount + extraCharges - cashback)
-     credit (they repaid you)           -> -(amount)
-     cancelled                          -> +extraCharges  (order voided, so the
-       principal was never lent, but any cancellation fee you still paid counts;
-       usually 0, or just the fee) */
+     credit (repayment of loan/card)    -> -(amount)   [cashback & extraCharges NEVER apply]
+     cancelled                          -> +extraCharges on debit; 0 on credit
+       (order voided, so the principal was never lent, but any cancellation fee
+       you still paid on a spending row counts) */
 
-/* resolved cashback in currency for a row: a flat rupee value, or a % of the amount */
+function isLedgerRepayment(t) {
+  return Boolean(t && (t.type || "debit") === "credit");
+}
+
+function ledgerHasIgnoredRepaymentExtras(t) {
+  return isLedgerRepayment(t) && (num(t.cashback) > 0 || num(t.extraCharges) > 0);
+}
+
+/* resolved cashback in currency for a row: a flat rupee value, or a % of the amount.
+   Repayment (credit) rows never get cashback — any legacy stored value is ignored. */
 function ledgerCashback(t) {
-  if (!t) return 0;
+  if (!t || isLedgerRepayment(t)) return 0;
   const amt = num(t.amount);
   if ((t.cashbackMode || "fixed") === "percent") return amt * num(t.cashback) / 100;
   return num(t.cashback);
 }
 
+/* extra charges applied to a row.
+   Repayment (credit) rows never get extra charges — any legacy stored value is ignored. */
+function ledgerExtraCharges(t) {
+  if (!t || isLedgerRepayment(t)) return 0;
+  return num(t.extraCharges);
+}
+
 /* signed net effect of one row on the balance the other person owes you.
-   A cancelled order lends no principal, but a cancellation fee you paid still
-   counts (net = extraCharges — 0 when there was no fee). */
+   A cancelled debit order lends no principal, but a cancellation fee you paid still
+   counts. Repayment rows never apply cashback or extra charges (even when cancelled). */
 function ledgerNet(t) {
   if (!t) return 0;
-  if (t.cancelled) return num(t.extraCharges);
+  if (t.cancelled) return isLedgerRepayment(t) ? 0 : num(t.extraCharges);
   const amt = num(t.amount);
-  if ((t.type || "debit") === "credit") return -amt;
-  return amt + num(t.extraCharges) - ledgerCashback(t);
+  if (isLedgerRepayment(t)) return -amt;
+  return amt + ledgerExtraCharges(t) - ledgerCashback(t);
 }
 
 /* calendar year (number) from a YYYY-MM-DD / ISO date string; 0 when unknown */
@@ -340,26 +416,31 @@ function ledgerYear(dateStr) {
 function ledgerTotals(transactions) {
   const rows = transactions || [];
   const years = {};
-  let net = 0, lent = 0, repaid = 0, cashback = 0, extra = 0, cancelled = 0;
+  let net = 0, lent = 0, repaid = 0, cashback = 0, extra = 0, cancelled = 0, ignoredExtrasCount = 0;
   for (const t of rows) {
     const yKey = ledgerYear(t.date) || "—";
-    const yr = years[yKey] || (years[yKey] = { year: yKey, net: 0, lent: 0, repaid: 0, cashback: 0, count: 0, cancelled: 0 });
+    const yr = years[yKey] || (years[yKey] = { year: yKey, net: 0, lent: 0, repaid: 0, cashback: 0, count: 0, cancelled: 0, ignoredExtrasCount: 0 });
+    if (ledgerHasIgnoredRepaymentExtras(t)) {
+      ignoredExtrasCount++;
+      yr.ignoredExtrasCount++;
+    }
     const n = ledgerNet(t);
     yr.net += n; net += n;
     if (t.cancelled) { cancelled++; yr.cancelled++; continue; }
     yr.count++;
-    const cb = ledgerCashback(t);
-    cashback += cb; yr.cashback += cb;
-    if ((t.type || "debit") === "credit") {
+    if (isLedgerRepayment(t)) {
       repaid += num(t.amount); yr.repaid += num(t.amount);
     } else {
-      const eff = num(t.amount) + num(t.extraCharges) - cb;
-      lent += eff; yr.lent += eff; extra += num(t.extraCharges);
+      const cb = ledgerCashback(t);
+      const ex = ledgerExtraCharges(t);
+      cashback += cb; yr.cashback += cb;
+      const eff = num(t.amount) + ex - cb;
+      lent += eff; yr.lent += eff; extra += ex;
     }
   }
   const byYear = Object.values(years).sort((a, b) =>
     a.year === "—" ? 1 : b.year === "—" ? -1 : b.year - a.year);
-  return { net, lent, repaid, cashback, extra, cancelled, count: rows.length, byYear,
+  return { net, lent, repaid, cashback, extra, cancelled, ignoredExtrasCount, count: rows.length, byYear,
            direction: net > 0.5 ? "receive" : net < -0.5 ? "owe" : "settled",
            abs: Math.abs(net) };
 }
@@ -399,10 +480,11 @@ function findLikelyDuplicateRows(portfolio, tolerance) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     num, cashflowShares, isCashBalance, countedHoldings, goalFunding, calcEMI, outstandingFromEMI, amortSchedule, monthsSince, loanState,
-    validAmount, incomeTotalsForYear, computeGoldGain, computeGoldInvested, maturityInfo,
+    validAmount, incomeTotalsForYear, goldRowStatus, computeGoldTotals, computeGoldGain, computeGoldInvested, maturityInfo,
     isExternalHelpGroup, isExternalHelpEntry, externalHelpTotal, expenseTotal,
     expenseGroupTotals,
     withExternalHelpSummary,
-    ledgerCashback, ledgerNet, ledgerYear, ledgerTotals, findLikelyDuplicateRows, DUPLICATE_TOLERANCE
+    isLedgerRepayment, ledgerHasIgnoredRepaymentExtras,
+    ledgerCashback, ledgerExtraCharges, ledgerNet, ledgerYear, ledgerTotals, findLikelyDuplicateRows, DUPLICATE_TOLERANCE
   };
 }

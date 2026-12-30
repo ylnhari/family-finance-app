@@ -1860,6 +1860,63 @@ class TestOverview(TempDataMixin):
         self.assertEqual(sorted(payload), ["accounts", "as_of", "attention", "bond_payout_window_days",
                                            "people", "total"])
 
+    def test_gold_totals_overview_summary_and_daily_brief_without_distorting_gains(self):
+        from unittest import mock
+        import daily_brief
+        from investlib import analysis, overview, portfolio, store
+        store.update_account("kite-1", owner="Alex")
+        self._holdings({"kite-1": ("2026-11-09", "kite api", [
+            self._row(10, 100, 120),  # inv 1000, cur 1200, gain 200
+        ])})
+        gold_rows = [
+            {"person": "Alex", "grams": 10, "perGramValue": 700, "purchasePrice": 500},   # priced: cur 7000, inv 5000, gain 2000
+            {"person": "Alex", "grams": 5, "perGramValue": 700, "purchasePrice": None},   # est: cur 3500, inv 3500, gain 0
+            {"person": "Sam", "grams": 2, "perGramValue": None, "purchasePrice": None},   # unpriced: excluded
+        ]
+        gt = portfolio.gold_totals(gold_rows)
+        self.assertEqual((gt["current"], gt["invested"], gt["gain"]), (10500.0, 8500.0, 2000.0))
+        self.assertEqual((gt["estimated_count"], gt["unpriced_count"]), (1, 1))
+        self.assertEqual(gt["return_pct"], 40.0)  # 2000/5000, NOT diluted by estimate
+
+        ov = overview.build(today=self.TODAY, gold_rows=gold_rows)
+        self.assertEqual(ov["total"]["value"], 11700.0)     # 1200 + 10500
+        self.assertEqual(ov["total"]["invested"], 9500.0)   # 1000 + 8500
+        self.assertEqual(ov["total"]["gain"], 2200.0)       # 200 + 2000 (estimate adds 0)
+        self.assertEqual(ov["total"]["gain_pct"], 36.67)    # 2200 / (1000 + 5000) * 100
+        self.assertEqual(ov["total"]["estimated_count"], 1)
+        self.assertEqual(ov["total"]["unpriced_gold_count"], 1)
+        # Gold must NOT appear as a broker account (prevents dashboard double-count)
+        self.assertFalse(any(a["asset_class"] == "gold" for a in ov["accounts"]))
+
+        summary = analysis.summary(gold_rows=gold_rows)
+        self.assertEqual(summary["total"], ov["total"]["value"])
+        self.assertEqual(summary["per_asset_class"]["gold"], 10500.0)
+
+        # daily_brief local summary includes gold with est./unpriced labels and never pushes via ntfy
+        with mock.patch.object(daily_brief, "_post_ntfy") as post_ntfy:
+            local = daily_brief.build_local_summary(gold_rows=gold_rows)
+        post_ntfy.assert_not_called()
+        self.assertIn("Physical gold (incl.): 10,500", local["text"])
+        self.assertIn("1 est.", local["text"])
+        self.assertIn("1 unpriced", local["text"])
+        self.assertIn("+36.67% on known cost", local["text"])
+
+        # Negative case: gold with only unpriced rows adds zero value and no gold asset class
+        unpriced_only = [{"person": "Sam", "grams": 5, "perGramValue": None, "purchasePrice": None}]
+        s_un = analysis.summary(gold_rows=unpriced_only)
+        self.assertEqual(s_un["total"], 1200.0)
+        self.assertNotIn("gold", s_un["per_asset_class"])
+        self.assertEqual(s_un["gold"]["unpriced_count"], 1)
+
+        # Errors in the local gold summary must never propagate and block alert pushes
+        import io
+        stderr = io.StringIO()
+        with mock.patch.object(daily_brief, "build_local_summary", side_effect=RuntimeError("corrupt holdings")), \
+                mock.patch("sys.stderr", stderr):
+            ok = daily_brief.print_local_summary(gold_rows=gold_rows)
+        self.assertFalse(ok)
+        self.assertIn("corrupt holdings", stderr.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,8 +13,10 @@ ntfy: subscribe once on the phone to https://ntfy.sh/<INVESTMENTS_NTFY_TOPIC> (a
 browser). The topic name is effectively the password — keep it random.
 """
 
+import json
 import sys
 from datetime import date
+from typing import Optional
 
 try:
     import requests  # optional — only needed to push ntfy alerts (requirements-invest.txt)
@@ -22,7 +24,7 @@ except ImportError:
     requests = None
 
 import config  # noqa: F401  (loads .env)
-from investlib import analysis, ipo, ipo_fetch, market_calendar, store
+from investlib import analysis, ipo, ipo_fetch, market_calendar, overview, store
 
 WINT_REMIND_EVERY_DAYS = 7  # don't re-nag more than once a week even if still stale
 
@@ -123,11 +125,68 @@ def build_wint_reminder() -> str | None:
     return "Download the Holding + Cashflow statements and drop them in:\n" + "\n".join(lines)
 
 
+def _load_gold_rows(finances_path=None) -> list:
+    """Read physical gold rows from the local finances.json, if present."""
+    path = finances_path if finances_path is not None else (config.DATA_DIR.parent / "finances.json")
+    if not path.is_file():
+        return []
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    gold = doc.get("gold") if isinstance(doc, dict) else None
+    return gold if isinstance(gold, list) else []
+
+
+def build_local_summary(gold_rows: Optional[list] = None) -> dict:
+    """Build a local-only investment total including physical gold.
+
+    Deliberately NEVER pushed to ntfy.sh — printed locally only so portfolio
+    figures never leave the machine. Uses overview.build() / portfolio.gold_totals()
+    so estimate and unpriced gold follow the exact same rule as /invest and the
+    main dashboard without distorting returns.
+    """
+    rows = _load_gold_rows() if gold_rows is None else gold_rows
+    ov = overview.build(gold_rows=rows)
+    t = ov["total"]
+    gold = ov.get("gold")
+    est_count = t.get("estimated_count", 0)
+    unpriced_gold = t.get("unpriced_gold_count", 0)
+    lines = [
+        "Local portfolio summary (not pushed to ntfy):",
+        f"  Total value: {t['value']:,.0f}",
+        f"  Invested:    {t['invested']:,.0f}" + (" (incl. est.)" if est_count else ""),
+        f"  Gain:        {t['gain']:+,.0f}" + (f" ({t['gain_pct']:+.2f}% on known cost)" if t["gain_pct"] is not None else ""),
+    ]
+    if gold:
+        parts = [f"{gold['current']:,.0f}"]
+        if est_count:
+            parts.append(f"{est_count} est.")
+        if unpriced_gold:
+            parts.append(f"{unpriced_gold} unpriced")
+        lines.append("  Physical gold (incl.): " + " · ".join(parts))
+    return {"overview": ov, "text": "\n".join(lines)}
+
+
+def print_local_summary(gold_rows: Optional[list] = None) -> bool:
+    """Print the local-only portfolio/gold summary without letting errors stop alerts."""
+    try:
+        local = build_local_summary(gold_rows=gold_rows)
+        if local["overview"]["total"]["value"] or local["overview"].get("gold"):
+            print(local["text"])
+        return True
+    except Exception as exc:
+        print(f"Local portfolio summary failed ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return False
+
+
 def push_wint_reminder(message: str) -> None:
     _post_ntfy(message, title="Wint Wealth: time to refresh", tags="receipt")
 
 
 if __name__ == "__main__":
+    print_local_summary()
+
     msg = build_message()
     if msg:
         print(msg)

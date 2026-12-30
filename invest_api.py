@@ -47,17 +47,20 @@ API_PREFIX = "/api/invest"
 
 # Finances (finances.json) access, injected by server.py at wiring time so
 # this module stays importable/testable standalone (unit tests never wire
-# these — the endpoints that need them just degrade to an empty persons list
+# these — the endpoints that need them just degrade to an empty persons/gold list
 # and a no-op append). get_persons() -> list[str]; add_person(name) -> None,
-# expected to write through the server's locked finances.json path.
+# expected to write through the server's locked finances.json path;
+# get_gold() -> list[dict] returns physical gold rows for inclusion in totals.
 _get_persons = lambda: []          # noqa: E731
 _add_person = lambda name: None    # noqa: E731
+_get_gold = lambda: []             # noqa: E731
 
 
-def set_finances_hooks(get_persons, add_person) -> None:
-    global _get_persons, _add_person
+def set_finances_hooks(get_persons, add_person, get_gold=None) -> None:
+    global _get_persons, _add_person, _get_gold
     _get_persons = get_persons
     _add_person = add_person
+    _get_gold = get_gold if get_gold is not None else (lambda: [])
 
 
 def _import_path(filename: str):
@@ -79,9 +82,9 @@ def handle_get(path: str, query: dict):
     route = route[len(API_PREFIX):]
     try:
         if route == "/summary":
-            return ("json", 200, analysis.summary())
+            return ("json", 200, analysis.summary(gold_rows=_get_gold()))
         if route == "/overview":
-            return ("json", 200, overview.build())
+            return ("json", 200, overview.build(gold_rows=_get_gold()))
         if route == "/signals":
             return ("json", 200, analysis.signals())
         if route == "/bonds":

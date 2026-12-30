@@ -4,10 +4,11 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const {
   num, cashflowShares, goalFunding, calcEMI, outstandingFromEMI, amortSchedule, loanState,
-  validAmount, incomeTotalsForYear, computeGoldGain, computeGoldInvested, maturityInfo,
+  validAmount, incomeTotalsForYear, goldRowStatus, computeGoldTotals, computeGoldGain, computeGoldInvested, maturityInfo,
   isExternalHelpGroup, isExternalHelpEntry, externalHelpTotal, expenseTotal, expenseGroupTotals,
   withExternalHelpSummary,
-  ledgerCashback, ledgerNet, ledgerYear, ledgerTotals,
+  isLedgerRepayment, ledgerHasIgnoredRepaymentExtras,
+  ledgerCashback, ledgerExtraCharges, ledgerNet, ledgerYear, ledgerTotals,
   findLikelyDuplicateRows, DUPLICATE_TOLERANCE
 } = require("../public/finance-math.js");
 
@@ -356,6 +357,35 @@ test("computeGoldGain on empty / all-unpriced gold is zero", () => {
     { cur: 0, inv: 0, gain: 0 });
 });
 
+test("computeGoldTotals counts no-buy-price gold as estimate with zero gain, keeps no-current-value gold unpriced, and preserves return %", () => {
+  const gold = [
+    { grams: 100, perGramValue: 7000, purchasePrice: 5000 }, // priced: cur 700k, inv 500k, gain 200k (40%)
+    { grams: 50, perGramValue: 7000, purchasePrice: null },  // estimated: cur 350k, inv 350k, gain 0
+    { grams: 20, perGramValue: null, purchasePrice: null },  // unpriced: excluded from totals
+    { grams: 10, perGramValue: 0, purchasePrice: 5000 },     // unpriced: no current value
+  ];
+  assert.equal(goldRowStatus(gold[0]).status, "priced");
+  assert.equal(goldRowStatus(gold[1]).status, "estimated");
+  assert.equal(goldRowStatus(gold[2]).status, "unpriced");
+  assert.equal(goldRowStatus(gold[3]).status, "unpriced");
+  const t = computeGoldTotals(gold);
+  assert.equal(t.cur, 1050000);
+  assert.equal(t.inv, 850000);
+  assert.equal(t.gain, 200000);
+  assert.equal(t.pricedCur, 700000);
+  assert.equal(t.pricedInv, 500000);
+  assert.equal(t.estimatedCur, 350000);
+  assert.equal(t.estimatedCount, 1);
+  assert.equal(t.estimatedGrams, 50);
+  assert.equal(t.unpricedCount, 2);
+  assert.equal(t.unpricedGrams, 30);
+  assert.equal(t.totalGrams, 180);
+  assert.equal(t.returnPct, 0.4); // 200k / 500k — NOT diluted to 200k / 850k
+  assert.equal(computeGoldTotals([gold[1]]).returnPct, null);
+  assert.equal(computeGoldTotals([gold[2]]).cur, 0);
+  assert.equal(computeGoldTotals([gold[2]]).unpricedCount, 1);
+});
+
 /* ---------------- holding maturity (age + year) ---------------- */
 
 test("maturityInfo: target age + owner DOB -> age and calendar year", () => {
@@ -439,6 +469,33 @@ test("ledgerTotals: per-year count excludes cancelled rows, tracked separately",
   assert.equal(y2025.count, 1);
   assert.equal(y2025.cancelled, 0);
   assert.equal(t.count, 4, "overall count still includes every row");
+});
+
+test("repayment (credit) rows never apply cashback or extra charges in any total, while preserving detection", () => {
+  const repayWithOld = { date: "2026-01-10", type: "credit", amount: 5000, cashbackMode: "percent", cashback: 5, extraCharges: 40 };
+  const repayCancelled = { date: "2026-01-11", type: "credit", amount: 2000, cashbackMode: "fixed", cashback: 100, extraCharges: 25, cancelled: true };
+  assert.equal(isLedgerRepayment(repayWithOld), true);
+  assert.equal(ledgerHasIgnoredRepaymentExtras(repayWithOld), true);
+  assert.equal(ledgerCashback(repayWithOld), 0);
+  assert.equal(ledgerExtraCharges(repayWithOld), 0);
+  assert.equal(ledgerNet(repayWithOld), -5000);
+  assert.equal(ledgerNet(repayCancelled), 0);
+  const t = ledgerTotals([
+    { date: "2026-01-01", type: "debit", amount: 10000, cashbackMode: "fixed", cashback: 200, extraCharges: 50 },
+    repayWithOld,
+    repayCancelled,
+  ]);
+  assert.equal(t.cashback, 200);
+  assert.equal(t.extra, 50);
+  assert.equal(t.repaid, 5000);
+  assert.equal(t.lent, 9850);
+  assert.equal(t.net, 4850);
+  assert.equal(t.ignoredExtrasCount, 2);
+  assert.equal(t.byYear[0].cashback, 200);
+  assert.equal(t.byYear[0].ignoredExtrasCount, 2);
+  // original stored values remain untouched
+  assert.equal(repayWithOld.cashback, 5);
+  assert.equal(repayWithOld.extraCharges, 40);
 });
 
 test("ledgerTotals: net-negative flips direction to 'owe'", () => {

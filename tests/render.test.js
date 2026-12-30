@@ -262,7 +262,7 @@ test("income Family Total excludes earners missing the selected year", () => {
   assert.match(html, /no 2024 data for Member B/);
 });
 
-test("portfolio renders unpriced gold exclusion labels without changing totals", () => {
+test("portfolio counts no-buy-price gold as estimate, keeps no-current-value gold unpriced, and preserves return %", () => {
   const context = {
     PAGES: {},
     hideValues: false,
@@ -272,6 +272,7 @@ test("portfolio renders unpriced gold exclusion labels without changing totals",
       gold: [
         { id: "g1", person: "Member A", grams: 10, perGramValue: 7000, purchasePrice: 5000 },
         { id: "g2", person: "Member A", grams: 5, perGramValue: 7000, purchasePrice: null },
+        { id: "g3", person: "Member A", grams: 2, perGramValue: null, purchasePrice: null },
       ],
       liveRowsError: null,
     },
@@ -280,8 +281,10 @@ test("portfolio renders unpriced gold exclusion labels without changing totals",
     isCashBalance: math.isCashBalance,
     findLikelyDuplicateRows: math.findLikelyDuplicateRows,
     maturityInfo: math.maturityInfo,
+    goldRowStatus: math.goldRowStatus,
+    computeGoldTotals: math.computeGoldTotals,
     portfolioTotals: () => ({ inv: 100000, cur: 120000 }),
-    goldTotal: () => 15 * 7000,
+    goldTotal: () => math.computeGoldTotals(context.DB.gold).cur,
     goldGain: () => math.computeGoldGain(context.DB.gold),
     fmtMoney: v => "Rs " + v,
     fmtNum: v => String(v),
@@ -300,11 +303,320 @@ test("portfolio renders unpriced gold exclusion labels without changing totals",
   };
   vm.runInNewContext([block("const esc ="), block("PAGES.portfolio = () => {")].join("\n"), context);
   const html = context.PAGES.portfolio();
-  assert.match(html, /5 g \/ Rs 35000 without buy price excluded from cost & gain/);
-  assert.match(html, /unpriced gold excl\./);
-  assert.match(html, /Rs 225000/); // totCur unchanged
-  assert.match(html, /Rs 150000/); // totInv unchanged
-  assert.match(html, /Rs 40000/);  // totGain unchanged
+  assert.match(html, /Rs 225000/); // totCur = 120k + 70k + 35k
+  assert.match(html, /Rs 185000/); // totInv = 100k + 50k + 35k (estimated)
+  assert.match(html, /Rs 40000/);  // totGain = 20k + 20k + 0
+  assert.match(html, /26\.7% return on known cost/); // 40k / 150k, NOT 40k / 185k
+  assert.match(html, /est\./);
+  assert.match(html, /unpriced/);
+});
+
+test("income leaves one-time bonus out of yearly pay everywhere and shows it separately", () => {
+  const yr = {
+    year: 2026,
+    components: [{ component: "BASIC", amount: 100000, scope: "gross" }],
+    deductions: [{ component: "TAX", amount: 20000 }],
+    variablePctEligible: 10,
+    variablePctEarned: null,
+    oneTimeBonus: 250000,
+  };
+  const context = {
+    PAGES: {},
+    incomeYear: 2026,
+    DB: { income: { persons: [{ name: "Member A", salaryYears: [yr] }] } },
+    predList: () => [],
+    hideValues: false,
+    fmtMoney: v => "Rs " + v,
+    amountCell: v => `<td>${v}</td>`,
+    hiddenAttrs: () => 'type="number"',
+    pageHead: (t, s, a) => `<header>${s}</header>`,
+    salaryGrowthChart: () => "",
+    incomeTotalsForYear: math.incomeTotalsForYear,
+    num: math.num,
+  };
+  vm.runInNewContext([
+    block("const esc ="), block("function latestYearEntry"), block("function selectedYearEntry"),
+    block("PAGES.income = () => {"), block("function incomeEarnerHTML"),
+  ].join("\n"), context);
+  const html = context.PAGES.income();
+  assert.match(html, /Yearly Pay \(CTC\)<\/div><div class="value">Rs 1320000/);
+  assert.match(html, /One-Time Bonus<\/div><div class="value">Rs 250000/);
+  assert.ok(!/Rs 1570000/.test(html), "one-time bonus must never be added into yearly pay");
+  assert.ok(!/Total CTC \+ bonus/.test(html));
+  assert.match(html, /One-time bonus \(separate\)/);
+});
+
+test("expenses page renders a dedicated editable External Help section even when empty", () => {
+  const makeCtx = expenses => ({
+    PAGES: {},
+    PALETTE: ["#111", "#222"],
+    DIM_LABEL: { location: "Location", person: "Person", none: "" },
+    expenseSearchQuery: "",
+    DB: {
+      settings: { predefined: { expenseGroupMeta: { "External Help": { dim: "none", kind: "externalHelp", created: true } } } },
+      expenses,
+      monthlyInvestments: [],
+      loans: [],
+    },
+    num: math.num,
+    isExternalHelpEntry: math.isExternalHelpEntry,
+    expenseGroupTotals: math.expenseGroupTotals,
+    withExternalHelpSummary: math.withExternalHelpSummary,
+    expenseGroupMeta: () => ({ "External Help": { dim: "none", kind: "externalHelp", created: true } }),
+    groupKind: g => (g === "External Help" ? "externalHelp" : "expense"),
+    groupDim: () => "none",
+    pureExpenses: () => 0,
+    outsideHelpTotal: () => math.externalHelpTotal(expenses, { "External Help": { kind: "externalHelp" } }),
+    activeLoans: () => [],
+    loanState: math.loanState,
+    totalInHand: () => 50000,
+    fmtMoney: v => "Rs " + Math.round(v),
+    fmtPct: v => (v * 100).toFixed(1) + "%",
+    stackedBar: () => "",
+    gaugeArc: () => "",
+    donutChart: () => "",
+    barChart: () => "",
+    externalHelpComparisonCard: (withHelp, details = "") => `<section class="cmp">${details}</section>`,
+    expenseMatchesQuery: () => true,
+    amountCell: v => `<td>${v}</td>`,
+    pagedRows: (k, items, fn) => ({ html: items.map(fn).join(""), footer: "" }),
+    pageHead: () => "",
+  });
+  const ctxEmpty = makeCtx([]);
+  vm.runInNewContext([block("const esc ="), block("const jsArg ="), block("PAGES.expenses = () => {")].join("\n"), ctxEmpty);
+  const emptyHtml = ctxEmpty.PAGES.expenses();
+  assert.match(emptyHtml, /external-help-section/);
+  assert.match(emptyHtml, /addExternalHelp\(\)/);
+
+  const ctxRow = makeCtx([{ id: "eh1", group: "External Help", category: "Family gift", amount: 5000 }]);
+  vm.runInNewContext([block("const esc ="), block("const jsArg ="), block("PAGES.expenses = () => {")].join("\n"), ctxRow);
+  const rowHtml = ctxRow.PAGES.expenses();
+  assert.match(rowHtml, /external-help-section[\s\S]*Family gift[\s\S]*editExternalHelp\(0\)[\s\S]*delExpense\(0\)/);
+  assert.match(rowHtml, /comparison above/);
+  assert.ok(!/comparison below/.test(rowHtml), "comparison card is above the External Help section");
+  assert.ok(!/<section class="cmp">.+Family gift/.test(rowHtml), "help entries live once in their own section");
+});
+
+test("external help dialog only creates/edits external help and never flips ordinary expenses or sections", () => {
+  const toasts = [];
+  let modalSpec = null;
+  let saved = 0;
+  const context = {
+    DB: {
+      settings: {
+        predefined: {
+          expenseGroups: ["Housing", "External Help"],
+          expenseCategories: { Housing: ["Rent"], "External Help": ["Family support"] },
+          expenseGroupMeta: {
+            Housing: { dim: "none", kind: "expense", created: true },
+            "External Help": { dim: "none", kind: "externalHelp", created: true },
+          },
+        },
+        persons: [],
+        locations: [],
+      },
+      expenses: [
+        { id: "e1", group: "Housing", category: "Rent", amount: 30000 },
+        { id: "h1", group: "External Help", category: "Family support", amount: 5000 },
+      ],
+    },
+    num: math.num,
+    isExternalHelpGroup: math.isExternalHelpGroup,
+    isExternalHelpEntry: math.isExternalHelpEntry,
+    expenseGroupMeta: () => context.DB.settings.predefined.expenseGroupMeta || {},
+    predList: key => {
+      if (key === "expenseGroups") return context.DB.settings.predefined.expenseGroups;
+      if (key.startsWith("expenseCategories:")) return context.DB.settings.predefined.expenseCategories[key.slice(18)] || [];
+      return [];
+    },
+    addPred: (key, val) => {
+      const list = context.predList(key);
+      if (key === "expenseGroups" && !list.includes(val)) list.push(val);
+    },
+    uid: () => "new1",
+    toast: (m, err) => toasts.push({ m, err }),
+    formModal: (title, fields, onSubmit, opts) => { modalSpec = { title, fields, onSubmit, opts }; },
+    wireExpenseModal() {},
+    wireExternalHelpModal() {},
+    closeModal() {},
+    save() { saved++; },
+    render() {},
+  };
+  vm.runInNewContext([
+    block("function groupKind"),
+    block("function groupDim"),
+    block("function addExpenseSection"),
+    block("function externalHelpGroupNames"),
+    block("function ordinaryExpenseGroupNames"),
+    block("function expenseFields"),
+    block("function externalHelpFields"),
+    block("function expenseVals"),
+    block("function saveExpenseMeta"),
+    block("function saveExternalHelpMeta"),
+    block("function addExpense"),
+    block("function defaultExternalHelpGroup"),
+    block("function addExternalHelp"),
+    block("function editExternalHelp"),
+    block("function editExpense"),
+  ].join("\n"), context);
+
+  // Add external help dialog hides section picker when only one help section exists
+  context.addExternalHelp();
+  assert.ok(!modalSpec.fields.some(f => f.name === "group"), "must not offer choosing another section");
+  modalSpec.onSubmit({ category: "Scholarship", dimMode: "none", amount: "4000", notes: "" });
+  assert.equal(context.DB.expenses[2].group, "External Help");
+  assert.equal(context.DB.settings.predefined.expenseGroupMeta.Housing.kind, "expense");
+
+  // Negative: cannot add external help into an ordinary expense section
+  assert.equal(context.saveExternalHelpMeta("Housing", "none"), false);
+  assert.equal(context.DB.settings.predefined.expenseGroupMeta.Housing.kind, "expense");
+  context.addExternalHelp("Housing");
+  assert.equal(toasts[toasts.length - 1].err, true);
+
+  // Negative: cannot edit an ordinary expense through editExternalHelp
+  context.editExternalHelp(0);
+  assert.equal(toasts[toasts.length - 1].err, true);
+  assert.equal(context.DB.expenses[0].group, "Housing");
+
+  // Negative: cannot move an ordinary expense into an external help section via saveExpenseMeta
+  assert.equal(context.saveExpenseMeta({ group: "External Help", dimMode: "none" }), false);
+  assert.equal(context.DB.settings.predefined.expenseGroupMeta["External Help"].kind, "externalHelp");
+
+  // Negative: editing existing section settings has no 'kind' selector and never flips kind
+  context.addExpenseSection("Housing");
+  assert.ok(!modalSpec.fields.some(f => f.name === "kind"), "existing section must not flip kind");
+  modalSpec.onSubmit({ dim: "location", kind: "externalHelp" });
+  assert.equal(context.DB.settings.predefined.expenseGroupMeta.Housing.kind, "expense");
+  assert.equal(context.DB.settings.predefined.expenseGroupMeta.Housing.dim, "location");
+
+  context.addExpenseSection("External Help");
+  assert.ok(!modalSpec.fields.some(f => f.name === "kind"));
+  modalSpec.onSubmit({ dim: "person", kind: "expense" });
+  assert.equal(context.DB.settings.predefined.expenseGroupMeta["External Help"].kind, "externalHelp");
+  assert.equal(context.DB.settings.predefined.expenseGroupMeta["External Help"].dim, "person");
+
+  // Negative: expenseFields never lists External Help as an ordinary expense section
+  const ordinaryField = context.expenseFields().find(f => f.name === "group");
+  assert.deepEqual(ordinaryField.options, ["Housing"]);
+  assert.ok(saved >= 3);
+});
+
+test("fire-planner shows excluded EPF source, college loan cash share, and school fee edit locations", () => {
+  const plannerSrc = fs.readFileSync(path.join(__dirname, "../public/fire-planner.js"), "utf8");
+  assert.match(plannerSrc, /Excluded \(/);
+  assert.match(plannerSrc, /cash share only \(loan /);
+  assert.match(plannerSrc, /Only the cash share is counted when a goal has a loan\./);
+  assert.match(plannerSrc, /You can change which goals count in Goals\./);
+  assert.match(plannerSrc, /Change the planner figure in "School fees a year, now" below, or change the Expenses figure/);
+  assert.match(plannerSrc, /if \(info\.source === "excluded"\)/);
+});
+
+test("goal editor exposes optional Counts as college cost override (Auto, Yes, No) and leaves Auto omitted", () => {
+  let modalSpec = null;
+  const context = {
+    DB: { goals: [] },
+    num: math.num,
+    uid: () => "g-test",
+    formModal: (title, fields, onSubmit) => { modalSpec = { title, fields, onSubmit }; },
+    closeModal() {},
+    save() {},
+    render() {},
+  };
+  vm.runInNewContext([block("function goalFields"), block("function addGoal"), block("function editGoal")].join("\n"), context);
+
+  const flat = modalSpec => modalSpec.fields.flatMap(f => (f.type === "row" ? f.fields : [f]));
+  context.addGoal();
+  const field = flat(modalSpec).find(f => f.name === "countsAsCollege");
+  assert.ok(field, "countsAsCollege field exists");
+  assert.equal(field.label, "Counts as college cost");
+  assert.deepEqual(JSON.parse(JSON.stringify(field.options)), [["", "Auto"], ["yes", "Yes"], ["no", "No"]]);
+  assert.equal(field.value, "");
+
+  modalSpec.onSubmit({ name: "My Goal", type: "Other", value: "1000", savedSoFar: "", downPayment: "0", loanAmount: "0", interest: "0", tenureMonths: "0", estimatedDate: "", countsAsCollege: "" });
+  assert.equal("countsAsCollege" in context.DB.goals[0], false, "Auto leaves field absent");
+
+  context.editGoal(0);
+  modalSpec.onSubmit({ name: "My Goal", type: "Other", value: "1000", savedSoFar: "", downPayment: "0", loanAmount: "0", interest: "0", tenureMonths: "0", estimatedDate: "", countsAsCollege: "yes" });
+  assert.equal(context.DB.goals[0].countsAsCollege, "yes");
+
+  context.editGoal(0);
+  assert.equal(flat(modalSpec).find(f => f.name === "countsAsCollege").value, "yes");
+  modalSpec.onSubmit({ name: "My Goal", type: "Other", value: "1000", savedSoFar: "", downPayment: "0", loanAmount: "0", interest: "0", tenureMonths: "0", estimatedDate: "", countsAsCollege: "" });
+  assert.equal("countsAsCollege" in context.DB.goals[0], false, "switching back to Auto removes override");
+});
+
+test("invest.html includes gold in hero totals, allocation bar, people cards, and read-only gold row", () => {
+  assert.match(invest, /gold: "#d97706"/);
+  assert.match(invest, /perClass\.gold = \(perClass\.gold \|\| 0\) \+ ov\.gold\.current/);
+  assert.match(invest, /incl\. est\./);
+  assert.match(invest, /Physical Gold/);
+  assert.match(invest, /on known cost/);
+});
+
+test("lending warns on old repayment extras, hides fields for repayments, and preserves stored values", () => {
+  const existing = { date: "2026-01-05", type: "credit", instrument: "Demo Card", amount: 5000, cashbackMode: "percent", cashback: 5, extraCharges: 40, cancelled: false, notes: "" };
+  const context = {
+    PAGES: {},
+    DB: { ledgers: [{ id: "l1", person: "Ravi", transactions: [existing] }] },
+    lendingPerson: "l1",
+    lendingYear: "2026",
+    hideValues: false,
+    num: math.num,
+    isLedgerRepayment: math.isLedgerRepayment,
+    ledgerHasIgnoredRepaymentExtras: math.ledgerHasIgnoredRepaymentExtras,
+    ledgerCashback: math.ledgerCashback,
+    ledgerExtraCharges: math.ledgerExtraCharges,
+    ledgerNet: math.ledgerNet,
+    ledgerYear: math.ledgerYear,
+    ledgerTotals: math.ledgerTotals,
+    ledgerById: () => context.DB.ledgers[0],
+    activeLedger: () => context.DB.ledgers[0],
+    ledgerSigned: n => (n >= 0 ? "+" : "-") + Math.abs(n),
+    fmtMoney: v => "Rs " + v,
+    fmtNum: v => String(v),
+    fmtDate: d => d,
+    pageHead: () => "",
+    pagedRows: (k, items, fn) => ({ html: items.map(fn).join(""), footer: "" }),
+  };
+  vm.runInNewContext([block("const esc ="), block("const jsArg ="), block("PAGES.lending = () => {"), block("function ledgerTxVals")].join("\n"), context);
+  const html = context.PAGES.lending();
+  assert.match(html, /Old values on repayment rows/);
+  assert.match(html, /old Rs 250 ignored/);
+  assert.match(html, /old Rs 40 ignored/);
+  const saved = context.ledgerTxVals({ date: "2026-01-05", type: "credit", instrument: "Demo Card", amount: "5000", cashbackMode: "fixed", cashback: "0", extraCharges: "0", cancelled: false, notes: "" }, existing);
+  assert.equal(saved.cashbackMode, "percent");
+  assert.equal(saved.cashback, 5);
+  assert.equal(saved.extraCharges, 40);
+});
+
+test("home performance widget totals gold with portfolio and marks unpriced gold", () => {
+  const context = {
+    hideValues: false,
+    DB: {
+      portfolio: [{ id: "p1", category: "Fund", subCategory: "Equity", invested: 100000, currentValue: 120000 }],
+      gold: [
+        { id: "g1", person: "A", grams: 10, perGramValue: 7000, purchasePrice: 5000 },
+        { id: "g2", person: "A", grams: 5, perGramValue: 7000, purchasePrice: null },
+        { id: "g3", person: "A", grams: 2, perGramValue: null, purchasePrice: null },
+      ],
+    },
+    num: math.num,
+    computeGoldTotals: math.computeGoldTotals,
+    portfolioTotals: () => ({ inv: 100000, cur: 120000 }),
+    fmtMoney: v => "Rs " + v,
+    fmtNum: v => String(v),
+    fmtPct: v => (v * 100).toFixed(1) + "%",
+    homeCard: (id, title, meta, body) => `<section>${body}</section>`,
+    homeLink: () => "",
+    homeEmpty: () => "",
+  };
+  vm.runInNewContext([block("const esc ="), block("function renderHomeWidget")].join("\n"), context);
+  const html = context.renderHomeWidget("performance", {});
+  assert.match(html, /Invested<\/span><b[^>]*>Rs 185000/);
+  assert.match(html, /Value<\/span><b[^>]*>Rs 225000/);
+  assert.match(html, /Gain<\/span><b[^>]*>Rs 40000/);
+  assert.match(html, /26\.7% on known cost/);
+  assert.match(html, /1 unpriced/);
 });
 
 test("card actions sit inside pc-top and are not absolutely positioned (layout asserted on source)", () => {

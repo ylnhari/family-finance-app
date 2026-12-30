@@ -15,8 +15,13 @@ RUNUP_PCT = 60.0           # unrealized gain beyond this → consider partial bo
 BOND_REFRESH_STALE_DAYS = 30  # no fresh Wint Wealth statement in this long → nudge for a re-import
 
 
-def summary() -> dict:
-    """Totals per account and per asset class, plus grand total."""
+def summary(gold_rows=None) -> dict:
+    """Totals per account and per asset class, plus grand total.
+
+    When gold_rows (from finances.json) are provided, physical gold is included
+    in `total`, `per_asset_class["gold"]`, and exposed under `gold` with estimate
+    and unpriced counts (matching public/finance-math.js computeGoldTotals).
+    """
     accounts = {a["id"]: a for a in store.accounts()}
     holdings = portfolio.all_holdings()
     per_account, per_class, total = {}, {}, 0.0
@@ -33,8 +38,16 @@ def summary() -> dict:
         per_class[asset_class] = round(per_class.get(asset_class, 0.0) + value, 2)
         total = round(total + value, 2)
     missing = [a for a in accounts if a not in holdings]
-    return {"total": total, "per_account": per_account, "per_asset_class": per_class,
-            "accounts_without_data": missing}
+    out = {"total": total, "per_account": per_account, "per_asset_class": per_class,
+           "accounts_without_data": missing}
+    if gold_rows:
+        gold = portfolio.gold_totals(gold_rows)
+        if gold["priced_count"] or gold["estimated_count"] or gold["unpriced_count"]:
+            if gold["current"] > 0:
+                per_class["gold"] = round(per_class.get("gold", 0.0) + gold["current"], 2)
+            out["total"] = round(total + gold["current"], 2)
+            out["gold"] = gold
+    return out
 
 
 def bonds() -> list:

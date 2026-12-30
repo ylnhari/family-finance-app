@@ -279,6 +279,151 @@ class LedgerMCPTests(unittest.TestCase):
         self.assertTrue(invalid_limit["isError"])
         self.assertIn("between", self.payload(invalid_limit)["error"])
 
+    def test_repayment_rows_reject_new_extras_and_preserve_stored_old_values(self):
+        client = self.start(write_enabled=True)
+        client.initialize()
+        ledger_id = self.payload(client.call("lending_create_ledger", {
+            "person": "Repayment Guard Demo",
+            "idempotency_key": str(uuid.uuid4()),
+        }))["ledger"]["id"]
+
+        # Negative cases: creating a repayment (credit) row with cashback, extraCharges, or percent mode fails
+        for bad_extra in (
+            {"cashback": 50},
+            {"extraCharges": 25},
+            {"cashbackMode": "percent"},
+            {"cashbackMode": "percent", "cashback": 5},
+        ):
+            res = client.call("lending_create_record", {
+                "ledger_id": ledger_id,
+                "idempotency_key": str(uuid.uuid4()),
+                "record": {"date": "2026-09-14", "type": "credit", "amount": 1000, **bad_extra},
+            })
+            self.assertTrue(res["isError"], bad_extra)
+            self.assertIn("repayment", self.payload(res)["error"].lower())
+
+        # Positive case: debit rows still accept cashback and extraCharges
+        debit_res = self.payload(client.call("lending_create_record", {
+            "ledger_id": ledger_id,
+            "idempotency_key": str(uuid.uuid4()),
+            "record": {"date": "2026-09-10", "type": "debit", "amount": 2000, "cashbackMode": "percent", "cashback": 5, "extraCharges": 15},
+        }))
+        self.assertTrue(debit_res["created"])
+
+        # Positive case: clean credit row with zero/default extras succeeds
+        clean_credit_id = str(uuid.uuid4())
+        clean_res = self.payload(client.call("lending_create_record", {
+            "ledger_id": ledger_id,
+            "idempotency_key": clean_credit_id,
+            "record": {"date": "2026-09-12", "type": "credit", "amount": 500, "cashback": 0, "extraCharges": 0},
+        }))
+        self.assertTrue(clean_res["created"])
+
+        # Inject a legacy credit row carrying old cashback & extraCharges directly into finances.json
+        data_path = os.path.join(self.tmp, "finances.json")
+        with open(data_path, "r", encoding="utf-8") as handle:
+            doc = json.load(handle)
+        legacy_id = str(uuid.uuid4())
+        for ledger in doc["ledgers"]:
+            if ledger["id"] == ledger_id:
+                ledger["transactions"].append({
+                    "id": legacy_id,
+                    "date": "2025-01-10",
+                    "type": "credit",
+                    "instrument": "Legacy Card",
+                    "amount": 1000,
+                    "cashbackMode": "percent",
+                    "cashback": 5,
+                    "extraCharges": 40,
+                    "cancelled": False,
+                    "notes": "legacy",
+                })
+        with open(data_path, "w", encoding="utf-8") as handle:
+            json.dump(doc, handle)
+
+        # Updating an unrelated field on the legacy credit row succeeds and preserves old values untouched
+        listed = self.payload(client.call("lending_list_records", {"ledger_id": ledger_id}))
+        rev = listed["ledger"]["revision"]
+        patched = self.payload(client.call("lending_update_record", {
+            "ledger_id": ledger_id,
+            "record_id": legacy_id,
+            "expected_revision": rev,
+            "patch": {"notes": "legacy kept"},
+        }))
+        self.assertTrue(patched["updated"])
+        after_list = self.payload(client.call("lending_list_records", {"ledger_id": ledger_id, "include_notes": True}))
+        legacy_row = next(r for r in after_list["records"] if r["id"] == legacy_id)
+        self.assertEqual(legacy_row["notes"], "legacy kept")
+        self.assertEqual(legacy_row["cashbackMode"], "percent")
+        self.assertEqual(legacy_row["cashback"], 5)
+        self.assertEqual(legacy_row["extraCharges"], 40)
+
+        # Positive case: repeating the unchanged stored cashback/extraCharges/cashbackMode succeeds and keeps them
+        rev2 = after_list["ledger"]["revision"]
+        repeated = self.payload(client.call("lending_update_record", {
+            "ledger_id": ledger_id,
+            "record_id": legacy_id,
+            "expected_revision": rev2,
+            "patch": {
+                "type": "credit",
+                "cashbackMode": "percent",
+                "cashback": 5,
+                "extraCharges": 40,
+                "notes": "legacy repeated",
+            },
+        }))
+        self.assertTrue(repeated["updated"])
+        after_repeat = self.payload(client.call("lending_list_records", {"ledger_id": ledger_id, "include_notes": True}))
+        repeated_row = next(r for r in after_repeat["records"] if r["id"] == legacy_id)
+        self.assertEqual(repeated_row["notes"], "legacy repeated")
+        self.assertEqual(repeated_row["cashbackMode"], "percent")
+        self.assertEqual(repeated_row["cashback"], 5)
+        self.assertEqual(repeated_row["extraCharges"], 40)
+
+        # Negative cases: attempting to set, change, or clear cashback/extraCharges/cashbackMode on legacy credit row fails
+        rev3 = after_repeat["ledger"]["revision"]
+        for bad_patch in (
+            {"cashback": 10},
+            {"cashback": 0},
+            {"extraCharges": 50},
+            {"extraCharges": 0},
+            {"cashbackMode": "fixed"},
+            {"type": "credit", "cashback": 6},
+        ):
+            res = client.call("lending_update_record", {
+                "ledger_id": ledger_id,
+                "record_id": legacy_id,
+                "expected_revision": rev3,
+                "patch": bad_patch,
+            })
+            self.assertTrue(res["isError"], bad_patch)
+            self.assertIn("repayment", self.payload(res)["error"].lower())
+
+        # Stored old values remain untouched after all rejected patches
+        final_list = self.payload(client.call("lending_list_records", {"ledger_id": ledger_id}))
+        final_legacy = next(r for r in final_list["records"] if r["id"] == legacy_id)
+        self.assertEqual(final_legacy["cashbackMode"], "percent")
+        self.assertEqual(final_legacy["cashback"], 5)
+        self.assertEqual(final_legacy["extraCharges"], 40)
+
+        # Direct LedgerStore validation also enforces the rule without MCP (both reject new and accept unchanged repeat)
+        os.environ["FF_NO_DOTENV"] = "1"
+        import ledger_store
+        import server as finance_server
+        old_data_dir = finance_server.DATA_DIR
+        finance_server.DATA_DIR = os.path.abspath(self.tmp)
+        try:
+            store = ledger_store.LedgerStore(finance_server)
+            with self.assertRaises(ledger_store.LedgerValidationError):
+                store.create_record(ledger_id, {"date": "2026-09-14", "type": "credit", "amount": 100, "extraCharges": 5}, str(uuid.uuid4()))
+            direct_ok = store.update_record(
+                ledger_id, legacy_id, final_list["ledger"]["revision"],
+                {"cashback": 5, "extraCharges": 40, "notes": "direct repeat"},
+            )
+            self.assertTrue(direct_ok["updated"])
+        finally:
+            finance_server.DATA_DIR = old_data_dir
+
 
 class BrowserMCPRevisionTests(unittest.TestCase):
     """A stale browser snapshot must not erase a later narrow MCP write."""

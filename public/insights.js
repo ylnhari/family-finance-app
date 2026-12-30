@@ -8,7 +8,7 @@ const _fm = (typeof module !== "undefined" && module.exports && typeof require =
   // In the browser, finance-math.js declares these with `const`, which other
   // scripts can see by name but which are not properties of globalThis.
   : { num, cashflowShares, goalFunding, countedHoldings, incomeTotalsForYear, expenseTotal,
-      externalHelpTotal, expenseGroupTotals, loanState, computeGoldGain,
+      externalHelpTotal, expenseGroupTotals, loanState, computeGoldTotals, computeGoldGain,
       isExternalHelpEntry };
 
 const MAX_SNAPSHOTS = 120;
@@ -129,10 +129,17 @@ function computeHomeTotals(db) {
   }
 
   const gold = doc.gold || [];
-  const goldValue = gold.reduce((s, g) => s + _fm.num(g && g.grams) * _fm.num(g && g.perGramValue), 0);
+  const goldTotals = _fm.computeGoldTotals(gold);
+  const goldValue = goldTotals.cur;
   const goldGain = _fm.computeGoldGain(gold);
 
-  const assets = portfolioCurrent + goldValue;
+  const totalInvestmentsCurrent = portfolioCurrent + goldTotals.cur;
+  const totalInvestmentsInvested = portfolioInvested + goldTotals.inv;
+  const totalInvestmentsGain = (portfolioCurrent - portfolioInvested) + goldTotals.gain;
+  const totalInvestmentsReturnBase = portfolioInvested + goldTotals.pricedInv;
+  const totalInvestmentsReturnPct = totalInvestmentsReturnBase > 0 ? totalInvestmentsGain / totalInvestmentsReturnBase : null;
+
+  const assets = totalInvestmentsCurrent;
   const netWorth = assets - liabilities;
   const spent = pureExpenses + emiTotal;
   const outflow = spent + invInHand;
@@ -155,6 +162,11 @@ function computeHomeTotals(db) {
     portfolioInvested,
     goldValue,
     goldGain,
+    goldTotals,
+    totalInvestmentsCurrent,
+    totalInvestmentsInvested,
+    totalInvestmentsGain,
+    totalInvestmentsReturnPct,
     assets,
     netWorth,
     spent,

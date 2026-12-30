@@ -79,7 +79,7 @@ TOOLS = [
     },
     {
         "name": "lending_create_record",
-        "description": "Append one lending debit or repayment credit. It never deletes a record; use cancellation through update for a void.",
+        "description": "Append one lending debit or repayment credit. Repayment (credit) rows cannot set cashback, extraCharges, or non-fixed cashbackMode. It never deletes a record; use cancellation through update for a void.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -92,9 +92,9 @@ TOOLS = [
                         "type": {"type": "string", "enum": ["debit", "credit"]},
                         "instrument": {"type": "string", "maxLength": 240},
                         "amount": {"type": "number", "exclusiveMinimum": 0},
-                        "cashbackMode": {"type": "string", "enum": ["fixed", "percent"]},
-                        "cashback": {"type": "number", "minimum": 0},
-                        "extraCharges": {"type": "number", "minimum": 0},
+                        "cashbackMode": {"type": "string", "enum": ["fixed", "percent"], "description": "Debit rows only; repayment (credit) rows cannot set non-fixed cashbackMode."},
+                        "cashback": {"type": "number", "minimum": 0, "description": "Debit rows only; repayment (credit) rows cannot set cashback."},
+                        "extraCharges": {"type": "number", "minimum": 0, "description": "Debit rows only; repayment (credit) rows cannot set extraCharges."},
                         "cancelled": {"type": "boolean"},
                         "notes": {"type": "string", "maxLength": 4000},
                     },
@@ -109,7 +109,7 @@ TOOLS = [
     },
     {
         "name": "lending_update_record",
-        "description": "Patch one record after reading the ledger revision. A stale revision is rejected instead of overwriting a newer change.",
+        "description": "Patch one record after reading the ledger revision. Repayment (credit) rows cannot set, change, or clear cashback, extraCharges, or cashbackMode (repeating an unchanged stored value is accepted); existing stored old values are kept untouched. A stale revision is rejected instead of overwriting a newer change.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -123,9 +123,9 @@ TOOLS = [
                         "type": {"type": "string", "enum": ["debit", "credit"]},
                         "instrument": {"type": "string", "maxLength": 240},
                         "amount": {"type": "number", "exclusiveMinimum": 0},
-                        "cashbackMode": {"type": "string", "enum": ["fixed", "percent"]},
-                        "cashback": {"type": "number", "minimum": 0},
-                        "extraCharges": {"type": "number", "minimum": 0},
+                        "cashbackMode": {"type": "string", "enum": ["fixed", "percent"], "description": "Debit rows only; repayment (credit) rows cannot set or change cashbackMode."},
+                        "cashback": {"type": "number", "minimum": 0, "description": "Debit rows only; repayment (credit) rows cannot set or change cashback."},
+                        "extraCharges": {"type": "number", "minimum": 0, "description": "Debit rows only; repayment (credit) rows cannot set or change extraCharges."},
                         "cancelled": {"type": "boolean"},
                         "notes": {"type": "string", "maxLength": 4000},
                     },
@@ -153,6 +153,19 @@ def _tool_result(payload, is_error=False):
     else:
         result["structuredContent"] = payload
     return result
+
+
+def _reject_credit_extras(payload):
+    """Defense-in-depth at the MCP boundary: never accept new cashback or extraCharges on credit rows."""
+    if not isinstance(payload, dict) or payload.get("type") != "credit":
+        return None
+    if "cashback" in payload and not isinstance(payload["cashback"], bool) and isinstance(payload["cashback"], (int, float)) and payload["cashback"] > 0:
+        return _tool_result({"error": "repayment (credit) rows cannot set or change cashback"}, is_error=True)
+    if "extraCharges" in payload and not isinstance(payload["extraCharges"], bool) and isinstance(payload["extraCharges"], (int, float)) and payload["extraCharges"] > 0:
+        return _tool_result({"error": "repayment (credit) rows cannot set or change extraCharges"}, is_error=True)
+    if "cashbackMode" in payload and payload["cashbackMode"] not in (None, "fixed"):
+        return _tool_result({"error": "repayment (credit) rows cannot set or change cashbackMode"}, is_error=True)
+    return None
 
 
 class MCPServer:
@@ -200,10 +213,16 @@ class MCPServer:
                 if name == "lending_create_ledger":
                     result = self._store.create_ledger(values.get("person"), values.get("idempotency_key"))
                 elif name == "lending_create_record":
+                    rejected = _reject_credit_extras(values.get("record"))
+                    if rejected is not None:
+                        return rejected
                     result = self._store.create_record(
                         values.get("ledger_id"), values.get("record"), values.get("idempotency_key")
                     )
                 else:
+                    # On update, defer credit-extras validation to LedgerStore so a patch
+                    # repeating unchanged legacy stored values is accepted while any new,
+                    # changed, or cleared value is rejected.
                     result = self._store.update_record(
                         values.get("ledger_id"),
                         values.get("record_id"),

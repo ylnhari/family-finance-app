@@ -638,12 +638,13 @@ function compareBars(items, aLabel, bLabel, aColor, bColor) {
     <span><i class="dot" style="background:${aColor}"></i>${esc(aLabel)}</span>
     <span><i class="dot" style="background:${bColor}"></i>${esc(bLabel)}</span></div>`;
   const rows = items.map(i => {
-    const ret = i.a ? (i.b - i.a) / i.a : 0;
+    const ret = i.ret !== undefined ? i.ret : (i.a ? (i.b - i.a) / i.a : null);
+    const hasRet = ret !== null && isFinite(ret);
     return `<div style="margin-bottom:14px">
       <div style="display:flex;justify-content:space-between;gap:10px;font-size:13px;margin-bottom:5px">
         <span title="${esc(i.label)}" style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(i.label)}</span>
         <span class="small muted" style="white-space:nowrap">${fmtMoney(i.a)} → <b style="color:var(--ink)">${fmtMoney(i.b)}</b>
-          <span class="${ret >= 0 ? "pos" : "neg"}">${i.a ? fmtPct(ret) : "–"}</span></span>
+          <span class="${hasRet ? (ret >= 0 ? "pos" : "neg") : ""}">${hasRet ? fmtPct(ret) : "–"}</span></span>
       </div>
       <div class="bar-track" style="height:11px;margin-bottom:4px"><div class="bar-fill" style="${hideValues ? "min-width:0;" : ""}width:${hideValues ? 0 : (i.a / max * 100).toFixed(1)}%;background:${aColor}"></div></div>
       <div class="bar-track" style="height:11px"><div class="bar-fill" style="${hideValues ? "min-width:0;" : ""}width:${hideValues ? 0 : (i.b / max * 100).toFixed(1)}%;background:${bColor}"></div></div>
@@ -772,7 +773,7 @@ function portfolioTotals() {
   countedHoldings(DB.portfolio).forEach(p => { cur += num(p.currentValue); inv += num(p.invested); });
   return { cur, inv };
 }
-function goldTotal() { return DB.gold.reduce((s, g) => s + num(g.grams) * num(g.perGramValue), 0); }
+function goldTotal() { return computeGoldTotals(DB.gold).cur; }
 function liabilitiesTotal() { return activeLoans().reduce((s, L) => s + loanState(L).balance, 0); }
 
 /* ================= DASHBOARD (Fold-inspired home) ================= */
@@ -921,14 +922,27 @@ function renderHomeWidget(id, totals) {
   }
 
   if (id === "performance") {
-    const pt = portfolioTotals(), gold = goldTotal(), gg = goldGain();
-    if (!pt.cur && !gold) return homeCard(id, "Investment performance", "", homeEmpty("No holdings recorded yet.", "portfolio", "+ Add Holding"));
+    const pt = portfolioTotals(), gt = computeGoldTotals(DB.gold);
+    const hasGold = DB.gold.length > 0;
+    if (!pt.cur && !gt.cur && !hasGold) return homeCard(id, "Investment performance", "", homeEmpty("No holdings recorded yet.", "portfolio", "+ Add Holding"));
     const tile = (label, value, note = "", tone = "") => `<div class="home-stat"><span class="home-stat-label">${label}</span><b class="${hideValues ? "" : tone}">${esc(value)}</b><span class="small muted">${note}</span></div>`;
-    const gain = pt.cur - pt.inv;
+    const totInv = pt.inv + gt.inv;
+    const totCur = pt.cur + gt.cur;
+    const totGain = (pt.cur - pt.inv) + gt.gain;
+    const returnBase = pt.inv + gt.pricedInv;
+    const returnPct = returnBase > 0 ? totGain / returnBase : null;
+    const invNote = [gt.cur > 0 ? "incl. gold" : "", gt.estimatedCount > 0 ? "est. cost" : ""].filter(Boolean).join(" · ");
+    const valNote = [gt.cur > 0 ? "incl. gold" : "", gt.unpricedCount > 0 ? `${gt.unpricedCount} gold unpriced` : ""].filter(Boolean).join(" · ");
+    const goldDisplay = gt.cur > 0 ? fmtMoney(gt.cur, true) : (gt.unpricedCount > 0 ? "unpriced" : fmtMoney(0, true));
+    const goldNoteParts = [esc(fmtNum(gt.totalGrams)) + " g"];
+    if (gt.pricedInv > 0 && !hideValues) goldNoteParts.push(`cost ${esc(fmtMoney(gt.pricedInv, true))} · gain ${esc(fmtMoney(gt.gain, true))} (${esc(fmtPct(gt.returnPct))})`);
+    if (gt.estimatedCount > 0) goldNoteParts.push(`${gt.estimatedCount} est.`);
+    if (gt.unpricedCount > 0) goldNoteParts.push(`${gt.unpricedCount} unpriced`);
     return homeCard(id, "Investment performance", homeLink("portfolio", "Portfolio"), `<div class="home-tiles">
-      ${tile("Invested", fmtMoney(pt.inv, true))}${tile("Value", fmtMoney(pt.cur, true))}
-      ${tile("Gain", fmtMoney(gain, true), pt.inv && !hideValues ? esc(fmtPct(gain / pt.inv)) + " overall" : "", gain >= 0 ? "pos" : "neg")}
-      ${gold ? tile("Gold", fmtMoney(gold, true), esc(fmtNum(DB.gold.reduce((s, g) => s + num(g.grams), 0))) + " g" + (gg.inv > 0 && !hideValues ? ` · cost ${esc(fmtMoney(gg.inv, true))} · gain ${esc(fmtMoney(gg.gain, true))} (${esc(fmtPct(gg.gain / gg.inv))})` : "")) : ""}</div>`);
+      ${tile("Invested", fmtMoney(totInv, true), invNote)}
+      ${tile("Value", fmtMoney(totCur, true), valNote)}
+      ${tile("Gain", fmtMoney(totGain, true), returnPct !== null && !hideValues ? esc(fmtPct(returnPct)) + " on known cost" : "", totGain >= 0 ? "pos" : "neg")}
+      ${hasGold ? tile("Gold", goldDisplay, goldNoteParts.join(" · ")) : ""}</div>`);
   }
 
   if (id === "loans") {
@@ -981,10 +995,12 @@ function renderHomeWidget(id, totals) {
     const trends = hideValues ? "" : pay.filter(p => p.years.length > 1).map(p => {
       const ctc = p.years.map(y => ({ netWorth: incomeTotalsForYear(y).yearlyCtc }));
       const first = ctc[0].netWorth, last = ctc[ctc.length - 1].netWorth;
-      return `<div class="home-trend"><span class="small muted">${esc(p.label)} CTC ${p.years[0].year}–${p.years[p.years.length - 1].year}${first ? " · " + (last >= first ? "+" : "") + esc(fmtPct(last / first - 1)) : ""}</span>${netWorthSpark(ctc, p.label + " yearly pay")}</div>`;
+      return `<div class="home-trend"><span class="small muted">${esc(p.label)} yearly pay ${p.years[0].year}–${p.years[p.years.length - 1].year}${first ? " · " + (last >= first ? "+" : "") + esc(fmtPct(last / first - 1)) : ""}</span>${netWorthSpark(ctc, p.label + " yearly pay")}</div>`;
     }).join("");
+    const latestOneTime = pay.reduce((s, p) => s + incomeTotalsForYear(p.years[p.years.length - 1]).oneTimeBonus, 0);
+    const bonusNote = latestOneTime > 0 ? `<div class="small muted">One-time bonus (separate): ${esc(fmtMoney(latestOneTime))}</div>` : "";
     return homeCard(id, "Income", `<span>In-hand by person</span>${homeLink("income", "Income")}`,
-      (hideValues ? `<div class="home-chart-private">Income chart hidden</div>` : barChart(now)) + trends);
+      (hideValues ? `<div class="home-chart-private">Income chart hidden</div>` : barChart(now)) + trends + bonusNote);
   }
 
   if (id === "family") {
@@ -1244,8 +1260,9 @@ PAGES.income = () => {
     const tots = included.map(x => incomeTotalsForYear(x.yr));
     const fMonthlyInHand = tots.reduce((s, t) => s + t.inHand, 0);
     const fMonthlyCtc    = tots.reduce((s, t) => s + t.monthlyCtc, 0);
-    const fYearlyCtc     = tots.reduce((s, t) => s + t.yearlyCtc + t.oneTimeBonus, 0);
-    const fBonus         = tots.reduce((s, t) => s + t.totalBonus, 0);
+    const fYearlyCtc     = tots.reduce((s, t) => s + t.yearlyCtc, 0);
+    const fVariablePay   = tots.reduce((s, t) => s + t.variablePay, 0);
+    const fOneTimeBonus  = tots.reduce((s, t) => s + t.oneTimeBonus, 0);
     const earnerNote = included.length
       ? included.map(x => esc(x.p.name)).join(" + ")
         + (missing.length ? ` (no ${incomeYear === null ? "salary" : esc(String(incomeYear))} data for ${missing.map(p => esc(p.name)).join(", ")})` : "")
@@ -1256,14 +1273,15 @@ PAGES.income = () => {
         <div class="kpi"><div class="label">Monthly In-Hand</div><div class="value">${fmtMoney(fMonthlyInHand)}</div>
           <div class="delta muted">${earnerNote}</div></div>
         <div class="kpi"><div class="label">Monthly CTC</div><div class="value">${fmtMoney(fMonthlyCtc)}</div></div>
-        <div class="kpi"><div class="label">Yearly CTC (incl. bonus)</div><div class="value">${fmtMoney(fYearlyCtc)}</div></div>
-        <div class="kpi"><div class="label">Annual Bonus</div><div class="value">${fmtMoney(fBonus)}</div>
-          <div class="delta muted">variable + one-time across included earners</div></div>
+        <div class="kpi"><div class="label">Yearly Pay (CTC)</div><div class="value">${fmtMoney(fYearlyCtc)}</div>
+          <div class="delta muted">base + ${fmtMoney(fVariablePay)} variable · excl. one-time bonus</div></div>
+        <div class="kpi"><div class="label">One-Time Bonus</div><div class="value">${fmtMoney(fOneTimeBonus)}</div>
+          <div class="delta muted">shown separately from yearly pay</div></div>
       </div></div>`;
   })() : "";
 
   return pageHead("Income",
-    "CTC = Gross + CTC-only · In-Hand = Gross − Deductions · Variable and bonus shown in yearly totals",
+    "CTC = Gross + CTC-only · In-Hand = Gross − Deductions · Yearly pay includes variable pay; one-time bonus is shown separately",
     `<button class="btn" onclick="addEarner()">+ Add Earner</button>`) +
     `<datalist id="dlIncomeComp">${dl("incomeComponents")}</datalist>
      <datalist id="dlDedComp">${dl("deductionComponents")}</datalist>` +
@@ -1331,8 +1349,6 @@ function incomeEarnerHTML(p, pi) {
     ? ` <span class="chip amber">below target</span>` : t.earnedPct !== null && t.earnedPct > t.eligiblePct
     ? ` <span class="chip green">above target</span>` : "";
 
-  const totalCtcWithBonus = t.yearlyCtc + t.oneTimeBonus;
-
   const summaryTable = `
     <div style="margin-top:20px">
       <h3 style="margin:0 0 10px;font-size:14px">Summary</h3>
@@ -1342,9 +1358,8 @@ function incomeEarnerHTML(p, pi) {
           <tr><td>Gross</td><td class="num">${fmtMoney(t.gross)}</td><td class="num">${fmtMoney(t.gross * 12)}</td></tr>
           <tr><td>CTC base</td><td class="num">${fmtMoney(t.monthlyCtc)}</td><td class="num">${fmtMoney(t.yearlyCtcBase)}</td></tr>
           <tr><td class="muted" style="padding-left:12px">↳ Variable pay</td><td class="num muted">—</td><td class="num">${fmtMoney(t.variablePay)}</td></tr>
-          <tr><td class="muted" style="padding-left:12px">↳ One-time bonus</td><td class="num muted">—</td><td class="num">${fmtMoney(t.oneTimeBonus)}</td></tr>
-          <tr class="subtotal"><td>Total CTC</td><td class="num">${fmtMoney(t.monthlyCtc)}</td><td class="num">${fmtMoney(t.yearlyCtc)}</td></tr>
-          <tr class="subtotal"><td>Total CTC + bonus</td><td class="num muted">—</td><td class="num">${fmtMoney(totalCtcWithBonus)}</td></tr>
+          <tr class="subtotal"><td>Yearly Pay (Total CTC)</td><td class="num">${fmtMoney(t.monthlyCtc)}</td><td class="num">${fmtMoney(t.yearlyCtc)}</td></tr>
+          <tr><td class="muted">One-time bonus (separate)</td><td class="num muted">—</td><td class="num">${fmtMoney(t.oneTimeBonus)}</td></tr>
           <tr><td style="border-top:1px solid var(--line)">Deductions</td><td class="num neg" style="border-top:1px solid var(--line)">${fmtMoney(t.ded)}</td><td class="num neg" style="border-top:1px solid var(--line)">${fmtMoney(t.ded * 12)}</td></tr>
           <tr class="subtotal"><td>In-Hand</td>
             <td class="num ${t.inHand >= 0 ? "pos" : "neg"}">${fmtMoney(t.inHand)}</td>
@@ -1357,10 +1372,10 @@ function incomeEarnerHTML(p, pi) {
     <div class="grid kpis" style="margin-bottom:0;margin-top:12px">
       <div class="kpi"><div class="label">Monthly CTC</div><div class="value">${fmtMoney(t.monthlyCtc)}</div>
         <div class="delta muted">gross + ${fmtMoney(t.ctcOnly)} CTC-only</div></div>
-      <div class="kpi"><div class="label">Yearly CTC</div><div class="value">${fmtMoney(t.yearlyCtc)}</div>
-        <div class="delta muted">${fmtMoney(t.yearlyCtcBase)} base + ${fmtMoney(t.variablePay)} variable</div></div>
-      <div class="kpi"><div class="label">Annual Bonus</div><div class="value">${fmtMoney(t.totalBonus)}</div>
-        <div class="delta muted">variable ${fmtMoney(t.variablePay)} + one-time ${fmtMoney(t.oneTimeBonus)}</div></div>
+      <div class="kpi"><div class="label">Yearly Pay (CTC)</div><div class="value">${fmtMoney(t.yearlyCtc)}</div>
+        <div class="delta muted">${fmtMoney(t.yearlyCtcBase)} base + ${fmtMoney(t.variablePay)} variable · excl. one-time bonus</div></div>
+      <div class="kpi"><div class="label">One-Time Bonus</div><div class="value">${fmtMoney(t.oneTimeBonus)}</div>
+        <div class="delta muted">shown separately from yearly pay</div></div>
       <div class="kpi"><div class="label">Monthly In-Hand</div><div class="value pos">${fmtMoney(t.inHand)}</div>
         <div class="delta muted">gross − deductions only</div></div>
     </div>
@@ -1857,26 +1872,32 @@ PAGES.expenses = () => {
       ${stackedBar(segs, { total: byGroup[g] })}</div>`;
   }).join("");
 
-  const helpDetails = Object.entries(helpGroups).map(([g, items]) => {
+  const helpEntries = Object.entries(helpGroups);
+  const helpDetails = helpEntries.map(([g, items]) => {
     const dim = groupDim(g);
     const colspan = dim === "none" ? 3 : 4;
     const visibleItems = items.filter(([entry]) => expenseMatchesQuery(entry, g, expenseSearchQuery));
     const paged = pagedRows(`external-help:${g}`, visibleItems, ([e, i]) => `
-        <tr><td>${esc(e.category)}</td>${dim !== "none" ? `<td class="muted">${esc((dim === "location" ? e.location : e.person) || "—")}</td>` : ""}
+        <tr><td>${esc(e.category)}${e.notes ? `<div class="small muted">${esc(e.notes)}</div>` : ""}</td>${dim !== "none" ? `<td class="muted">${esc((dim === "location" ? e.location : e.person) || "—")}</td>` : ""}
         ${amountCell(num(e.amount), `updExpense(${i},this.value)`)}
-        <td><button class="icon-btn" title="Edit" onclick="editExpense(${i})">✎</button>
+        <td><button class="icon-btn" title="Edit" onclick="editExternalHelp(${i})">✎</button>
             <button class="icon-btn danger" title="Delete" onclick="delExpense(${i})">✕</button></td></tr>`);
-    return `<div class="help-source"><h3>${esc(g)} <span class="chip green">${fmtMoney(items.reduce((s, [e]) => s + Math.max(0, num(e.amount)), 0))}</span>
+    return `<div class="help-source"><h3><span>${esc(g)} <span class="chip green">${fmtMoney(items.reduce((s, [e]) => s + Math.max(0, num(e.amount)), 0))}</span></span>
       <span class="small muted">${visibleItems.length} of ${items.length} entries</span>
-      <span style="margin-left:auto;display:flex;gap:6px;align-items:center">
+      <span class="help-source-actions">
         <button class="btn small ghost" title="Section settings" onclick="editExpenseSection(${jsArg(g)})">⚙</button>
-        <button class="btn small secondary" onclick="addExpense(${jsArg(g)})">+ Add</button></span></h3>
-      <div class="table-wrap"><table><thead><tr><th>Category</th>${dim !== "none" ? `<th>${DIM_LABEL[dim]}</th>` : ""}<th class="num">Potential Help</th><th></th></tr></thead>
+        <button class="btn small secondary" onclick="addExternalHelp(${jsArg(g)})">+ Add</button></span></h3>
+      <div class="table-wrap"><table><thead><tr><th>Category</th>${dim !== "none" ? `<th>${DIM_LABEL[dim]}</th>` : ""}<th class="num">Potential Help</th><th style="width:70px"></th></tr></thead>
       <tbody>${paged.html || `<tr><td colspan="${colspan}" class="muted">${items.length ? `No entries match “${esc(expenseSearchQuery)}”. <button class="btn ghost small" onclick="setExpenseSearch('')">Clear search</button>` : "No help entries yet — click + Add."}</td></tr>`}</tbody></table></div>${paged.footer}
     </div>`;
   }).join("");
-  const comparisonCard = externalHelpComparisonCard(withHelp,
-    helpDetails ? `<div class="help-sources"><h3>Help recorded for expenses</h3>${helpDetails}</div>` : "");
+  const externalHelpSection = `<div class="panel external-help-section">
+    <h2><span>External Help <span class="chip green">${fmtMoney(outsideHelp)}</span></span>
+      <button class="btn small secondary" onclick="addExternalHelp()">+ Add Help</button></h2>
+    <p class="small muted mb">Potential monthly support from outside the household. Counted once in the comparison above and never added to expenses.</p>
+    ${helpDetails || `<div class="empty">No external help entries yet. <button class="btn small secondary" onclick="addExternalHelp()">+ Add Help</button></div>`}
+  </div>`;
+  const comparisonCard = externalHelpComparisonCard(withHelp);
 
   const analytics = (total || inHand) ? `
   <div class="grid kpis">
@@ -1913,7 +1934,7 @@ PAGES.expenses = () => {
     `<button class="btn" onclick="addExpense()">+ Add Expense</button>
      <button class="btn secondary" onclick="addExpenseSection()">+ Add Section</button>`) +
     `<div class="panel expense-search-panel"><label for="expenseSearch"><b>Find an expense or help entry</b><span class="small muted">Searches category, section, location and person. Summary totals keep using all entries.</span></label><div class="expense-search-controls"><input id="expenseSearch" type="search" value="${esc(expenseSearchQuery)}" placeholder="e.g. groceries, rent, location" oninput="setExpenseSearch(this.value,this.selectionStart)"><button class="btn ghost" type="button" onclick="setExpenseSearch('')" ${expenseSearchQuery ? "" : "disabled"}>Clear</button></div></div>` +
-    analytics + comparisonCard +
+    analytics + comparisonCard + externalHelpSection +
     (Object.entries(groups).map(([g, items]) => {
       const sub = items.reduce((s, [e]) => s + num(e.amount), 0);
       const dim = groupDim(g);
@@ -1941,26 +1962,47 @@ function addExpenseSection(g) {
   const existing = g ? meta[g] : null;
   formModal(g ? `Section settings — ${g}` : "Add expense section", [
     ...(g ? [] : [{ name: "name", label: "Section name (e.g. Housing, Food…)", required: true }]),
-    { name: "kind", label: "Section type", type: "select",
-      value: existing ? groupKind(g) : "expense",
-      options: [["expense", "Expense"], ["externalHelp", "External help received"]] },
+    ...(g ? [] : [{ name: "kind", label: "Section type", type: "select",
+      value: "expense",
+      options: [["expense", "Expense"], ["externalHelp", "External help received"]] }]),
     { name: "dim", label: "Besides category & amount, each entry tracks…", type: "select",
       value: existing ? existing.dim : "none",
       options: [["none", "Nothing — just category & amount"], ["location", "Location"], ["person", "Person"]] },
   ], v => {
     const name = g || v.name;
+    if (!g && meta[name]) return toast(`Section "${name}" already exists.`, true);
+    if (!g && v.kind === "expense" && isExternalHelpGroup(name)) {
+      return toast(`"${name}" is reserved for external help. Choose External help received or pick another name.`, true);
+    }
     addPred("expenseGroups", name);
-    const kind = v.kind === "externalHelp" || (!g && isExternalHelpGroup(name)) ? "externalHelp" : "expense";
+    const kind = g ? groupKind(g) : (v.kind === "externalHelp" ? "externalHelp" : "expense");
     meta[name] = Object.assign(meta[name] || {}, { dim: v.dim, kind, created: true });
     closeModal(); save(); render();
   });
 }
 function editExpenseSection(g) { addExpenseSection(g); }
+function externalHelpGroupNames() {
+  const meta = expenseGroupMeta();
+  const names = new Set(Object.keys(meta).filter(g => groupKind(g) === "externalHelp"));
+  DB.expenses.forEach(e => {
+    const g = (e && e.group || "").trim();
+    if (g && isExternalHelpEntry(e, meta)) names.add(g);
+  });
+  return [...names];
+}
+function ordinaryExpenseGroupNames() {
+  const meta = expenseGroupMeta();
+  return predList("expenseGroups").filter(g => {
+    const kind = (meta[g] && meta[g].kind) || (isExternalHelpGroup(g) ? "externalHelp" : "expense");
+    return kind !== "externalHelp";
+  });
+}
 function expenseFields(e, presetGroup) {
   e = e || {};
-  const g = e.group || presetGroup || predList("expenseGroups")[0] || "Other";
+  const ordinary = ordinaryExpenseGroupNames();
+  const g = e.group || presetGroup || ordinary[0] || "Other";
   return [
-    { name: "group", label: "Section / Group", type: "combo", listKey: "expenseGroups", value: g },
+    { name: "group", label: "Section / Group", type: "combo", listKey: "expenseGroups", value: g, options: ordinary },
     { name: "category", label: "Category", type: "combo", listKey: "expenseCategories:" + g,
       value: e.category || "", options: predList("expenseCategories:" + g) },
     { name: "dimMode", label: "This section tracks", type: "select", value: groupDim(g),
@@ -1970,6 +2012,29 @@ function expenseFields(e, presetGroup) {
     { name: "amount", label: "Monthly amount", type: "number", step: "any", value: e.amount ?? "", required: true },
     { name: "notes", label: "Notes (optional)", value: e.notes || "" },
   ];
+}
+function externalHelpFields(e, presetGroup) {
+  e = e || {};
+  const helpGroups = externalHelpGroupNames();
+  const g = (e.group && helpGroups.includes(e.group) ? e.group : null)
+    || (presetGroup && helpGroups.includes(presetGroup) ? presetGroup : null)
+    || defaultExternalHelpGroup();
+  const fields = [];
+  if (helpGroups.length > 1) {
+    fields.push({ name: "group", label: "External help section", type: "select",
+      value: g, options: helpGroups.map(name => [name, name]) });
+  }
+  fields.push(
+    { name: "category", label: "Help category", type: "combo", listKey: "expenseCategories:" + g,
+      value: e.category || "", options: predList("expenseCategories:" + g) },
+    { name: "dimMode", label: "This section tracks", type: "select", value: groupDim(g),
+      options: [["none", "Nothing — just category & amount"], ["location", "Location"], ["person", "Person"]] },
+    { name: "location", label: "Location", type: "combo", listKey: "locations", value: e.location || "", allowEmpty: true },
+    { name: "person", label: "Person", type: "combo", listKey: "persons", value: e.person || "", allowEmpty: true },
+    { name: "amount", label: "Monthly amount", type: "number", step: "any", value: e.amount ?? "", required: true },
+    { name: "notes", label: "Notes (optional)", value: e.notes || "" }
+  );
+  return { group: g, fields };
 }
 /* show/hide location & person fields based on the chosen group's dimension */
 function wireExpenseModal(ov) {
@@ -1983,12 +2048,35 @@ function wireExpenseModal(ov) {
     fldOf("person").style.display = dim === "person" ? "" : "none";
   };
   dimSel.addEventListener("change", sync);
-  groupCombo.addEventListener("combochange", () => {
-    const g = el("input[type=hidden]", groupCombo).value || "Other";
-    setComboOptions(catCombo, predList("expenseCategories:" + g), "expenseCategories:" + g);
-    dimSel.value = groupDim(g);
-    sync();
-  });
+  if (groupCombo) {
+    groupCombo.addEventListener("combochange", () => {
+      const g = el("input[type=hidden]", groupCombo).value || "Other";
+      setComboOptions(catCombo, predList("expenseCategories:" + g), "expenseCategories:" + g);
+      dimSel.value = groupDim(g);
+      sync();
+    });
+  }
+  sync();
+}
+function wireExternalHelpModal(ov, fixedGroup) {
+  const groupSel = el('[name="group"]', ov);
+  const catCombo = els(".combo", ov).find(c => el("input[type=hidden]", c).name === "category");
+  const dimSel = el('[name="dimMode"]', ov);
+  const fldOf = n => el(`[name="${n}"]`, ov).closest(".fld");
+  const sync = () => {
+    const dim = dimSel.value;
+    fldOf("location").style.display = dim === "location" ? "" : "none";
+    fldOf("person").style.display = dim === "person" ? "" : "none";
+  };
+  dimSel.addEventListener("change", sync);
+  if (groupSel) {
+    groupSel.addEventListener("change", () => {
+      const g = groupSel.value || fixedGroup;
+      setComboOptions(catCombo, predList("expenseCategories:" + g), "expenseCategories:" + g);
+      dimSel.value = groupDim(g);
+      sync();
+    });
+  }
   sync();
 }
 function expenseVals(v) {
@@ -2000,25 +2088,79 @@ function expenseVals(v) {
 function saveExpenseMeta(v) {
   const meta = DB.settings.predefined.expenseGroupMeta;
   const g = v.group || "Other";
+  if (groupKind(g) === "externalHelp") return false;
   addPred("expenseGroups", g);
-  meta[g] = Object.assign(meta[g] || {}, {
-    dim: v.dimMode,
-    kind: groupKind(g)
-  });
+  const existingKind = meta[g] && meta[g].kind;
+  meta[g] = Object.assign(meta[g] || {}, { dim: v.dimMode, kind: existingKind || "expense" });
+  return true;
+}
+function saveExternalHelpMeta(g, dimMode) {
+  const meta = DB.settings.predefined.expenseGroupMeta;
+  if (meta[g] && meta[g].kind && meta[g].kind !== "externalHelp") return false;
+  if (!meta[g] && !isExternalHelpGroup(g) && DB.expenses.some(e => (e.group || "Other") === g)) return false;
+  addPred("expenseGroups", g);
+  meta[g] = Object.assign(meta[g] || {}, { dim: dimMode, kind: "externalHelp", created: true });
+  return true;
 }
 function addExpense(presetGroup) {
+  if (presetGroup && groupKind(presetGroup) === "externalHelp") {
+    return toast("Use + Add Help to add an external help entry.", true);
+  }
   formModal("Add expense", expenseFields(null, presetGroup), v => {
     if (!v.category) return toast("Please choose or enter a category", true);
-    saveExpenseMeta(v);
+    if (!saveExpenseMeta(v)) return toast("Choose an expense section. Use External Help to add help entries.", true);
     DB.expenses.push({ id: uid(), ...expenseVals(v) });
     closeModal(); save(); render();
   }, { onReady: wireExpenseModal });
 }
-function editExpense(i) {
-  formModal("Edit expense", expenseFields(DB.expenses[i]), v => {
+function defaultExternalHelpGroup() {
+  const existing = externalHelpGroupNames();
+  if (existing.length) return existing[0];
+  const meta = expenseGroupMeta();
+  const candidate = "External Help";
+  if (meta[candidate] && meta[candidate].kind === "expense") return "External Help Received";
+  return candidate;
+}
+function addExternalHelp(presetGroup) {
+  const meta = expenseGroupMeta();
+  if (presetGroup && meta[presetGroup] && meta[presetGroup].kind === "expense") {
+    return toast("That section is an ordinary expense section, not external help.", true);
+  }
+  const { group, fields } = externalHelpFields(null, presetGroup);
+  formModal("Add external help", fields, v => {
     if (!v.category) return toast("Please choose or enter a category", true);
-    saveExpenseMeta(v);
-    Object.assign(DB.expenses[i], expenseVals(v));
+    const targetGroup = v.group || group;
+    if (!saveExternalHelpMeta(targetGroup, v.dimMode)) {
+      return toast("External help can only be saved in an external help section.", true);
+    }
+    DB.expenses.push({ id: uid(), ...expenseVals({ ...v, group: targetGroup }) });
+    closeModal(); save(); render();
+  }, { onReady: ov => wireExternalHelpModal(ov, group), note: "External help is shown in its own section and never added to expenses." });
+}
+function editExternalHelp(i) {
+  const existing = DB.expenses[i];
+  if (!existing || !isExternalHelpEntry(existing, expenseGroupMeta())) {
+    return toast("Only external help entries can be edited here.", true);
+  }
+  const { group, fields } = externalHelpFields(existing);
+  formModal("Edit external help", fields, v => {
+    if (!v.category) return toast("Please choose or enter a category", true);
+    const targetGroup = v.group || group;
+    if (!saveExternalHelpMeta(targetGroup, v.dimMode)) {
+      return toast("External help can only be saved in an external help section.", true);
+    }
+    Object.assign(existing, expenseVals({ ...v, group: targetGroup }));
+    closeModal(); save(); render();
+  }, { onReady: ov => wireExternalHelpModal(ov, group), note: "External help is shown in its own section and never added to expenses." });
+}
+function editExpense(i) {
+  const existing = DB.expenses[i];
+  if (!existing) return;
+  if (isExternalHelpEntry(existing, expenseGroupMeta())) return editExternalHelp(i);
+  formModal("Edit expense", expenseFields(existing), v => {
+    if (!v.category) return toast("Please choose or enter a category", true);
+    if (!saveExpenseMeta(v)) return toast("Choose an expense section. An expense cannot be moved into external help.", true);
+    Object.assign(existing, expenseVals(v));
     closeModal(); save(); render();
   }, { onReady: wireExpenseModal });
 }
@@ -2099,8 +2241,9 @@ PAGES.portfolio = () => {
   const owners = [...new Set(DB.portfolio.map(p => p.owner || "Family"))];
   const dupRows = findLikelyDuplicateRows(DB.portfolio);
   const dupIds = new Set(dupRows.map(d => d.manualId));
-  const pt = portfolioTotals(), gold = goldTotal(), gg = goldGain();
-  const totalGrams = DB.gold.reduce((s, g) => s + num(g.grams), 0);
+  const pt = portfolioTotals(), gt = computeGoldTotals(DB.gold);
+  const gold = gt.cur;
+  const totalGrams = gt.totalGrams;
 
   /* ---- aggregate by asset class (invested vs current), gold = its own class ---- */
   const invByClass = {}, curByClass = {};
@@ -2109,9 +2252,8 @@ PAGES.portfolio = () => {
     invByClass[k] = (invByClass[k] || 0) + num(p.invested);
     curByClass[k] = (curByClass[k] || 0) + num(p.currentValue);
   });
-  if (gold > 0) curByClass["Physical Gold"] = (curByClass["Physical Gold"] || 0) + gold;
-  const pricedGold = gg.cur;
-  if (gg.inv > 0) invByClass["Physical Gold"] = (invByClass["Physical Gold"] || 0) + gg.inv;
+  if (gt.cur > 0) curByClass["Physical Gold"] = (curByClass["Physical Gold"] || 0) + gt.cur;
+  if (gt.inv > 0) invByClass["Physical Gold"] = (invByClass["Physical Gold"] || 0) + gt.inv;
 
   const classes = [...new Set([...Object.keys(invByClass), ...Object.keys(curByClass)])];
   const classColor = {};
@@ -2120,71 +2262,87 @@ PAGES.portfolio = () => {
     .filter(x => x.value > 0).sort((a, b) => b.value - a.value);
   const currentItems = classes.map(c => ({ label: c, value: curByClass[c] || 0, color: classColor[c] }))
     .filter(x => x.value > 0).sort((a, b) => b.value - a.value);
-  const classCompare = classes.map(c => ({ label: c, a: invByClass[c] || 0,
-    b: (curByClass[c] || 0) - (c === "Physical Gold" ? gold - pricedGold : 0) }))
+  const classCompare = classes.map(c => ({ label: c, a: invByClass[c] || 0, b: curByClass[c] || 0,
+    ...(c === "Physical Gold" ? { ret: gt.returnPct } : {}) }))
     .filter(x => x.a || x.b).sort((a, b) => b.b - a.b);
 
-  /* ---- gold split by person (share of value) ---- */
+  /* ---- gold split by person (share of valued gold) ---- */
   const goldByPerson = {};
-  DB.gold.forEach(g => { goldByPerson[g.person || "—"] = (goldByPerson[g.person || "—"] || 0) + num(g.grams) * num(g.perGramValue); });
+  DB.gold.forEach(g => {
+    const s = goldRowStatus(g);
+    if (s.status === "unpriced") return;
+    goldByPerson[g.person || "—"] = (goldByPerson[g.person || "—"] || 0) + s.cur;
+  });
   const goldPersonItems = Object.entries(goldByPerson).filter(([, v]) => v > 0)
     .map(([label, value], ix) => ({ label, value, color: PALETTE[(ix + 2) % PALETTE.length] }));
 
   /* ---- combined performance ---- */
-  const totInv = pt.inv + gg.inv, totCur = pt.cur + gold, totGain = pt.cur - pt.inv + gg.gain;
-  const unpricedGoldValue = gold - pricedGold;
-  const unpricedGoldGrams = DB.gold
-    .filter(g => !(g.purchasePrice !== null && g.purchasePrice !== undefined && num(g.purchasePrice) > 0))
-    .reduce((s, g) => s + num(g.grams), 0);
-  const unpricedGoldNote = unpricedGoldValue > 0
-    ? `${fmtNum(unpricedGoldGrams)} g / ${fmtMoney(unpricedGoldValue, true)} without buy price excluded from cost & gain`
+  const totInv = pt.inv + gt.inv, totCur = pt.cur + gt.cur, totGain = (pt.cur - pt.inv) + gt.gain;
+  const returnBase = pt.inv + gt.pricedInv;
+  const totReturnPct = returnBase > 0 ? totGain / returnBase : null;
+  const estGoldNote = gt.estimatedCount > 0
+    ? `${fmtNum(gt.estimatedGrams)} g / ${fmtMoney(gt.estimatedCur, true)} without buy price counted at today's value (estimate, zero gain)`
     : "";
+  const unpricedGoldNote = gt.unpricedCount > 0
+    ? `${gt.unpricedCount} gold ${gt.unpricedCount === 1 ? "entry" : "entries"} (${fmtNum(gt.unpricedGrams)} g) unpriced — no current value`
+    : "";
+  const goldNotes = [estGoldNote, unpricedGoldNote].filter(Boolean).join(" · ");
   const holdingGains = countedHoldings(DB.portfolio).map(p => ({ label: p.category, value: num(p.currentValue) - num(p.invested) }))
     .filter(x => x.value !== 0).sort((a, b) => b.value - a.value);
 
   const goldPaged = pagedRows("gold", DB.gold.map((g, i) => [g, i]), ([g, i]) => {
-    const cur = num(g.grams) * num(g.perGramValue);
-    const hasBuy = g.purchasePrice !== null && g.purchasePrice !== undefined && num(g.purchasePrice) > 0;
-    const inv = hasBuy ? num(g.grams) * num(g.purchasePrice) : 0;
-    const gain = hasBuy ? cur - inv : null;
+    const s = goldRowStatus(g);
+    const hasBuy = s.status === "priced";
+    const hasCur = s.status !== "unpriced";
     /* Buy Price/g + Current/g are money (format like Total Value/Gain, which already use
        fmtMoney below); Grams is a quantity, left as a plain editable number. hideValues
        folds these into static formatted text so they match the already-masked Gain cell. */
     const buyCell = hideValues
-      ? `<td class="num">${hasBuy ? fmtMoney(num(g.purchasePrice)) : "—"}</td>`
+      ? `<td class="num">${hasBuy ? fmtMoney(num(g.purchasePrice)) : "optional"}</td>`
       : `<td class="num"><input class="inline-input" value="${hasBuy ? num(g.purchasePrice).toLocaleString("en-IN") : ""}"
-        placeholder="—" onchange="updGold(${i},'purchasePrice',this.value||null)"></td>`;
+        placeholder="optional" onchange="updGold(${i},'purchasePrice',this.value||null)"></td>`;
     const curPriceCell = hideValues
-      ? `<td class="num">${fmtMoney(num(g.perGramValue))}</td>`
-      : `<td class="num"><input class="inline-input" value="${num(g.perGramValue).toLocaleString("en-IN")}" onchange="updGold(${i},'perGramValue',this.value)"></td>`;
+      ? `<td class="num">${hasCur ? fmtMoney(num(g.perGramValue)) : "unpriced"}</td>`
+      : `<td class="num"><input class="inline-input" value="${hasCur ? num(g.perGramValue).toLocaleString("en-IN") : ""}"
+        placeholder="unpriced" onchange="updGold(${i},'perGramValue',this.value||null)"></td>`;
+    const totalCell = !hasCur
+      ? `<td class="num"><span class="chip amber">unpriced</span></td>`
+      : s.status === "estimated"
+      ? `<td class="num">${fmtMoney(s.cur)} <span class="chip gray" title="No buy price — counted at today's value with zero gain">est.</span></td>`
+      : `<td class="num">${fmtMoney(s.cur)}</td>`;
+    const gainCell = !hasCur
+      ? `<td class="num muted">—</td>`
+      : s.status === "estimated"
+      ? `<td class="num muted">${fmtMoney(0)} <span class="small">est.</span></td>`
+      : `<td class="num ${s.gain >= 0 ? "pos" : "neg"}">${fmtMoney(s.gain)}</td>`;
     return `<tr><td>${esc(g.person)}</td>
       <td class="num"><input class="inline-input" value="${num(g.grams)}" onchange="updGold(${i},'grams',this.value)"></td>
       ${buyCell}
       ${curPriceCell}
-      <td class="num">${fmtMoney(cur)}</td>
-      <td class="num ${gain !== null ? (gain >= 0 ? "pos" : "neg") : ""}">${gain !== null ? fmtMoney(gain) : "—"}</td>
+      ${totalCell}
+      ${gainCell}
       <td><button class="icon-btn danger" onclick="delGold(${i})">✕</button></td></tr>`;
   });
 
   return pageHead("Portfolio",
-    `Current <b>${fmtMoney(totCur)}</b> (incl. gold) on invested ${fmtMoney(totInv)}${unpricedGoldNote ? ` · <span class="muted">${unpricedGoldNote}</span>` : ""}`,
+    `Current <b>${fmtMoney(totCur)}</b> (incl. gold) on invested ${fmtMoney(totInv)}${gt.estimatedCount > 0 ? " (est.)" : ""}${goldNotes ? ` · <span class="muted">${goldNotes}</span>` : ""}`,
     `<button class="btn" onclick="addHolding()">+ Add Holding</button>
      <button class="btn secondary" onclick="addGold()">+ Add Gold</button>`) +
   (DB.liveRowsError ? `<div class="page-note warn">⚠&nbsp;<div><b>Live investment sync issue:</b> ${esc(DB.liveRowsError)} — showing the last values we have.</div></div>` : "") +
   (dupRows.length ? `<div class="page-note warn">⚠&nbsp;<div><b>Possible double count:</b> ${dupRows.map(d =>
       `“${esc(d.manualLabel)}” (${esc(d.owner)}, ${esc(d.subCategory)}) has nearly the same invested and current value as the synced account “${esc(d.liveLabel)}”`).join("; ")}. Totals and allocation count both. If the hand-typed row is the same holdings, delete it.</div></div>` : "") +
-  `<div class="page-note">ⓘ&nbsp;<div>Holdings track <b>invested vs current value</b> per owner; <b>Maturity</b> shows the owner's age and the year an instrument unlocks (set a date of birth in Settings). Physical gold values use one current rate you can auto-fetch or set for all rows.</div></div>` +
+  `<div class="page-note">ⓘ&nbsp;<div>Holdings track <b>invested vs current value</b> per owner; <b>Maturity</b> shows the owner's age and the year an instrument unlocks (set a date of birth in Settings). Physical gold is included in investments: rows without a buy price count at today's value as an <b>estimate</b> (zero gain, never distorting returns), and rows without a current value stay labelled <b>unpriced</b>.</div></div>` +
 
   /* ---- TOP: family asset allocation by class ---- */
   `<div class="grid two-col">
-    <div class="panel"><h2>Asset Allocation — Invested</h2>${donutChart(investedItems)}</div>
-    <div class="panel"><h2>Asset Allocation — Current Value</h2>${donutChart(currentItems)}</div>
+    <div class="panel"><h2>Asset Allocation — Invested</h2>${donutChart(investedItems)}${gt.estimatedCount > 0 ? `<p class="small muted mt">Includes ${fmtMoney(gt.estimatedCur, true)} estimated gold cost (today's value).</p>` : ""}</div>
+    <div class="panel"><h2>Asset Allocation — Current Value</h2>${donutChart(currentItems)}${unpricedGoldNote ? `<p class="small muted mt">${unpricedGoldNote}.</p>` : ""}</div>
   </div>
   <div class="grid two-col">
     <div class="panel"><h2>Physical Gold by Person</h2>${
-      goldPersonItems.length ? donutChart(goldPersonItems) : '<div class="empty">No gold entries yet</div>'}</div>
+      goldPersonItems.length ? donutChart(goldPersonItems) : '<div class="empty">No priced gold entries yet</div>'}${unpricedGoldNote ? `<p class="small muted mt">${unpricedGoldNote}.</p>` : ""}</div>
     <div class="panel"><h2>Invested vs Current by Class</h2>${
-      compareBars(classCompare, "Invested", "Current value")}${unpricedGoldNote ? `<p class="small muted mt">${unpricedGoldNote}.</p>` : ""}</div>
+      compareBars(classCompare, "Invested", "Current value")}${goldNotes ? `<p class="small muted mt">${goldNotes}. Return % uses known cost basis only.</p>` : ""}</div>
   </div>` +
 
   owners.map(o => {
@@ -2233,13 +2391,15 @@ PAGES.portfolio = () => {
       </tbody></table></div>${paged.footer}</div>`;
   }).join("") + `
   <div class="panel">
-    <h2>Physical Gold <span class="chip amber">${fmtMoney(gold)}</span>
-      ${gg.inv > 0 ? `<span class="chip ${gg.gain >= 0 ? "green" : "red"}" style="font-size:12px">gain ${fmtMoney(gg.gain)} (${fmtPct(gg.gain/gg.inv)})</span>` : ""}
+    <h2>Physical Gold <span class="chip amber">${gt.cur > 0 ? fmtMoney(gt.cur) : (gt.unpricedCount > 0 ? "unpriced" : fmtMoney(0))}</span>
+      ${gt.estimatedCount > 0 ? `<span class="chip gray" style="font-size:12px">${gt.estimatedCount} est.</span>` : ""}
+      ${gt.unpricedCount > 0 ? `<span class="chip amber" style="font-size:12px">${gt.unpricedCount} unpriced</span>` : ""}
+      ${gt.pricedInv > 0 ? `<span class="chip ${gt.gain >= 0 ? "green" : "red"}" style="font-size:12px">gain ${fmtMoney(gt.gain)} (${fmtPct(gt.returnPct)})</span>` : ""}
     </h2>
     ${DB.gold.length ? `<div class="filter-bar" style="margin-bottom:14px;align-items:center">
       <span class="small muted">Current rate — applies to all entries:</span>
       <input id="goldRate" ${hiddenAttrs()} step="any" placeholder="₹ / gram" style="max-width:150px"
-        value="${(() => { const v = [...new Set(DB.gold.map(g => num(g.perGramValue)))]; return v.length === 1 && v[0] ? v[0] : ""; })()}">
+        value="${(() => { const v = [...new Set(DB.gold.map(g => num(g.perGramValue)).filter(x => x > 0))]; return v.length === 1 && v[0] ? v[0] : ""; })()}">
       <button class="btn small secondary" onclick="setGoldRateFromInput()">Apply to all</button>
       <button class="btn small" id="goldFetchBtn" onclick="fetchGoldPrice()">⟳ Auto-fetch (24K)</button>
     </div>` : ""}
@@ -2247,22 +2407,23 @@ PAGES.portfolio = () => {
       <thead><tr><th>Person</th><th class="num">Grams</th><th class="num">Buy Price/g</th><th class="num">Current/g</th><th class="num">Total Value</th><th class="num">Gain/Loss</th><th style="width:50px"></th></tr></thead>
       <tbody>${goldPaged.html}
       <tr class="subtotal"><td>Total</td><td class="num">${fmtNum(totalGrams)} g</td><td></td>
-        <td></td><td class="num">${fmtMoney(gold)}</td>
-        <td class="num ${gg.inv > 0 ? (gg.gain >= 0 ? "pos" : "neg") : ""}">${gg.inv > 0 ? fmtMoney(gg.gain) : "—"}</td><td></td></tr>
+        <td></td><td class="num">${gt.cur > 0 ? fmtMoney(gt.cur) : (gt.unpricedCount > 0 ? "unpriced" : fmtMoney(0))}${gt.unpricedCount > 0 && gt.cur > 0 ? ` <span class="chip amber">excl. ${gt.unpricedCount} unpriced</span>` : ""}</td>
+        <td class="num ${gt.pricedInv > 0 ? (gt.gain >= 0 ? "pos" : "neg") : ""}">${gt.pricedInv > 0 ? fmtMoney(gt.gain) : (gt.estimatedCount > 0 ? fmtMoney(0) + " est." : "—")}</td><td></td></tr>
       </tbody></table></div>${goldPaged.footer}
-    <p class="muted small mt">Buy Price/g: price paid per gram when purchased — used to calculate investment gain.</p>
+    <p class="muted small mt">Buy Price/g is optional — blank rows with a current value count as an <b>estimate</b> at today's value (zero gain, not distorting return %). Rows without a current value stay <b>unpriced</b>.</p>
   </div>
 
   <div class="panel">
     <h2>Investment Performance</h2>
     <div class="grid kpis" style="margin-bottom:18px">
       <div class="kpi"><div class="label">Total Invested</div><div class="value">${fmtMoney(totInv)}</div>
-        <div class="delta muted">portfolio + priced gold${unpricedGoldValue > 0 ? " (unpriced gold excl.)" : ""}</div></div>
-      <div class="kpi"><div class="label">Current Value</div><div class="value">${fmtMoney(totCur)}</div></div>
+        <div class="delta muted">portfolio + gold${gt.estimatedCount > 0 ? " (incl. est.)" : ""}${gt.unpricedCount > 0 ? " · unpriced excl." : ""}</div></div>
+      <div class="kpi"><div class="label">Current Value</div><div class="value">${fmtMoney(totCur)}</div>
+        <div class="delta muted">${gt.unpricedCount > 0 ? `${gt.unpricedCount} gold unpriced (not counted as zero)` : "portfolio + gold"}</div></div>
       <div class="kpi"><div class="label">Total Gain</div><div class="value ${totGain >= 0 ? "pos" : "neg"}">${fmtMoney(totGain)}</div>
-        <div class="delta muted">${totInv ? fmtPct(totGain / totInv) + " overall return" : ""}${unpricedGoldValue > 0 ? (totInv ? " · " : "") + "excl. " + fmtMoney(unpricedGoldValue, true) + " unpriced gold" : ""}</div></div>
-      <div class="kpi"><div class="label">Gold Gain</div><div class="value ${gg.gain >= 0 ? "pos" : "neg"}">${gg.inv ? fmtMoney(gg.gain) : "–"}</div>
-        <div class="delta muted">${gg.inv ? fmtPct(gg.gain / gg.inv) + " on priced gold" : "no buy price set"}</div></div>
+        <div class="delta muted">${totReturnPct !== null ? fmtPct(totReturnPct) + " return on known cost" : ""}${gt.estimatedCount > 0 ? (totReturnPct !== null ? " · " : "") + "est. gold excluded from return %" : ""}</div></div>
+      <div class="kpi"><div class="label">Gold Gain</div><div class="value ${gt.pricedInv > 0 ? (gt.gain >= 0 ? "pos" : "neg") : ""}">${gt.pricedInv > 0 ? fmtMoney(gt.gain) : "–"}</div>
+        <div class="delta muted">${gt.pricedInv > 0 ? fmtPct(gt.returnPct) + " on priced gold" : (gt.unpricedCount > 0 && !gt.estimatedCount ? "unpriced" : "no buy price set")}</div></div>
     </div>
     <div>
       <h3 style="font-size:14px;margin-bottom:10px">Gain / Loss by Holding</h3>
@@ -2316,11 +2477,13 @@ function addGold() {
     { name: "person", label: "Person", type: "combo", listKey: "persons", required: true },
     { type: "row", fields: [
       { name: "grams", label: "Grams", type: "number", step: "any", required: true },
-      { name: "perGramValue", label: "Current value / g", type: "number", step: "any", required: true }]},
-    { name: "purchasePrice", label: "Buy price / g (optional — enables gain)", type: "number", step: "any" },
+      { name: "perGramValue", label: "Current value / g (optional — blank = unpriced)", type: "number", step: "any" }]},
+    { name: "purchasePrice", label: "Buy price / g (optional — blank = estimate at today's value)", type: "number", step: "any" },
   ], v => {
+    const cur = String(v.perGramValue || "").trim();
     const buy = String(v.purchasePrice || "").trim();
-    DB.gold.push({ id: uid(), person: v.person, grams: num(v.grams), perGramValue: num(v.perGramValue),
+    DB.gold.push({ id: uid(), person: v.person, grams: num(v.grams),
+      perGramValue: cur ? num(cur) : null,
       purchasePrice: buy ? num(buy) : null });
     closeModal(); save(); render();
   });
@@ -2684,33 +2847,57 @@ PAGES.lending = () => {
       <div class="kpi"><div class="label">${activeYear} net</div><div class="value">${ledgerSigned(ytot.net)}</div></div>
     </div>`;
     const paged = pagedRows(`lending:${L.id}:${activeYear}`, list, ([tx, i]) => {
-      const cb = ledgerCashback(tx), net = ledgerNet(tx);
+      const isRepay = isLedgerRepayment(tx);
+      const cb = ledgerCashback(tx), ex = ledgerExtraCharges(tx), net = ledgerNet(tx);
+      const storedCb = (tx.cashbackMode || "fixed") === "percent" ? num(tx.amount) * num(tx.cashback) / 100 : num(tx.cashback);
+      const cbCell = isRepay
+        ? (num(tx.cashback) > 0
+            ? `– <span class="chip amber" title="Old cashback stored on a repayment row — kept untouched, not applied in any total">old ${fmtMoney(storedCb)} ignored</span>`
+            : "–")
+        : (cb ? fmtMoney(cb) + (tx.cashbackMode === "percent" ? ` <span class="small muted">(${hideValues ? "•••" : fmtNum(num(tx.cashback)) + "%"})</span>` : "") : "–");
+      const exCell = isRepay
+        ? (num(tx.extraCharges) > 0
+            ? `– <span class="chip amber" title="Old extra charges stored on a repayment row — kept untouched, not applied in any total">old ${fmtMoney(num(tx.extraCharges))} ignored</span>`
+            : "–")
+        : (num(tx.extraCharges) ? fmtMoney(num(tx.extraCharges)) : "–");
       return `<tr class="${tx.cancelled ? "row-cancelled" : ""}">
         <td>${fmtDate(tx.date)}</td>
-        <td><span class="chip ${tx.type === "credit" ? "green" : "amber"}">${tx.type === "credit" ? "credit" : "debit"}</span></td>
+        <td><span class="chip ${isRepay ? "green" : "amber"}">${isRepay ? "credit" : "debit"}</span></td>
         <td>${esc(tx.instrument || "—")}${tx.notes ? `<div class="small muted">${esc(tx.notes)}</div>` : ""}</td>
         <td class="num">${fmtMoney(num(tx.amount))}</td>
-        <td class="num">${cb ? fmtMoney(cb) + (tx.cashbackMode === "percent" ? ` <span class="small muted">(${hideValues ? "•••" : fmtNum(num(tx.cashback)) + "%"})</span>` : "") : "–"}</td>
-        <td class="num">${num(tx.extraCharges) ? fmtMoney(num(tx.extraCharges)) : "–"}</td>
+        <td class="num">${cbCell}</td>
+        <td class="num">${exCell}</td>
         <td class="num">${tx.cancelled
-          ? `<span class="chip gray">void</span>${num(tx.extraCharges) ? " " + ledgerSigned(net) + '<div class="small muted">fee</div>' : ""}`
+          ? `<span class="chip gray">void</span>${!isRepay && ex ? " " + ledgerSigned(net) + '<div class="small muted">fee</div>' : ""}`
           : ledgerSigned(net)}</td>
         <td class="row-actions">
           <button class="icon-btn" title="Edit" onclick="editLedgerTx(${jsArg(L.id)},${i})">✎</button>
           <button class="icon-btn danger" title="Delete" onclick="delLedgerTx(${jsArg(L.id)},${i})">✕</button>
         </td></tr>`;
     });
+    const ignoredWarn = ytot.ignoredExtrasCount > 0
+      ? `<div class="page-note warn">⚠&nbsp;<div><b>Old values on repayment rows:</b> ${ytot.ignoredExtrasCount} repayment row${ytot.ignoredExtrasCount === 1 ? "" : "s"} in ${activeYear} still ${ytot.ignoredExtrasCount === 1 ? "has" : "have"} cashback or extra charges stored. Those values are kept untouched in your data, not applied in any total.</div></div>`
+      : "";
     yearView = `<div class="section-title" style="margin-top:6px">Balance by year — ${esc(L.person)}
         <span class="small muted" style="font-weight:400">· each year stands alone (carried forward manually), so they're not summed · non-zero years highlighted</span></div>
       <div class="ltabs years">${yearTabs}</div>
+      ${ignoredWarn}
       ${ysum}
       <div class="table-wrap"><table>
         <thead><tr><th>Date</th><th>Type</th><th>Instrument / note</th><th class="num">Amount</th><th class="num">Cashback</th><th class="num">Extra</th><th class="num">Net</th><th></th></tr></thead>
         <tbody>${paged.html}</tbody></table></div>${paged.footer}`;
   }
+  const allTotals = ledgerTotals(L.transactions);
+  const activeIgnored = activeYear !== undefined && rowsByYear[activeYear]
+    ? ledgerTotals(rowsByYear[activeYear].map(([tx]) => tx)).ignoredExtrasCount : 0;
+  const otherIgnored = Math.max(0, allTotals.ignoredExtrasCount - activeIgnored);
+  const personIgnoredWarn = otherIgnored > 0
+    ? `<div class="page-note warn">⚠&nbsp;<div>${otherIgnored} repayment row${otherIgnored === 1 ? "" : "s"} in other years for ${esc(L.person)} still ${otherIgnored === 1 ? "has" : "have"} old cashback or extra charges stored. They remain untouched and are ignored in every total.</div></div>`
+    : "";
   return head + `
     <div class="ltabs">${tabs}</div>
-    <div class="page-note">ⓘ&nbsp;<div><b>debit</b> = you paid on their behalf (they owe you) · <b>credit</b> = a repayment · <b>cancelled</b> voids the row · cashback (flat or %) reduces what they owe. Balances are shown <b>per year</b> — not summed into one running total, since carry-forwards are entered by hand — and are standalone, not part of your net worth.</div></div>
+    <div class="page-note">ⓘ&nbsp;<div><b>debit</b> = you paid on their behalf (they owe you) · <b>credit</b> = a loan or card repayment · <b>cancelled</b> voids the row. Cashback (flat or %) and extra charges apply only to spending (debit) rows — never to repayment (credit) rows. Balances are shown <b>per year</b> — not summed into one running total, since carry-forwards are entered by hand — and are standalone, not part of your net worth.</div></div>
+    ${personIgnoredWarn}
     <div class="head-actions" style="margin:10px 0 4px">
       <button class="btn" onclick="addLedgerTx(${jsArg(L.id)})">+ Add Transaction</button>
       <button class="btn ghost" onclick="renameLedgerPerson(${jsArg(L.id)})">Rename</button>
@@ -2761,7 +2948,43 @@ function ledgerTxFields(tx) {
     { name: "notes", label: "Note (optional)", value: tx.notes || "" },
   ];
 }
-function ledgerTxVals(v) {
+function wireLedgerTxModal(ov, existing) {
+  const typeSel = el('[name="type"]', ov);
+  const cbModeFld = el('[name="cashbackMode"]', ov).closest(".fld");
+  const cbRow = cbModeFld.closest(".fld-row");
+  const extraFld = el('[name="extraCharges"]', ov).closest(".fld");
+  const noteEl = document.createElement("p");
+  noteEl.className = "small warn mb";
+  noteEl.style.display = "none";
+  cbRow.parentNode.insertBefore(noteEl, cbRow);
+  const hasOld = existing && (num(existing.cashback) > 0 || num(existing.extraCharges) > 0);
+  const sync = () => {
+    const isRepay = typeSel.value === "credit";
+    cbRow.style.display = isRepay ? "none" : "";
+    extraFld.style.display = isRepay ? "none" : "";
+    if (isRepay && hasOld) {
+      noteEl.style.display = "";
+      noteEl.textContent = "This repayment row still has old cashback or extra charges stored. They are kept untouched in your data and not applied in any total.";
+    } else if (isRepay) {
+      noteEl.style.display = "";
+      noteEl.textContent = "Repayment rows do not take cashback or extra charges — those belong on the spending (debit) row.";
+    } else {
+      noteEl.style.display = "none";
+    }
+  };
+  typeSel.addEventListener("change", sync);
+  sync();
+}
+function ledgerTxVals(v, existing) {
+  if (v.type === "credit") {
+    return {
+      date: v.date, type: v.type, instrument: v.instrument, amount: num(v.amount),
+      cashbackMode: existing ? (existing.cashbackMode || "fixed") : "fixed",
+      cashback: existing ? existing.cashback : 0,
+      extraCharges: existing ? existing.extraCharges : 0,
+      cancelled: !!v.cancelled, notes: v.notes,
+    };
+  }
   return { date: v.date, type: v.type, instrument: v.instrument,
     amount: num(v.amount), cashbackMode: v.cashbackMode, cashback: num(v.cashback),
     extraCharges: num(v.extraCharges), cancelled: !!v.cancelled, notes: v.notes };
@@ -2772,15 +2995,16 @@ function addLedgerTx(id) {
     L.transactions.push({ id: uid(), ...ledgerTxVals(v) });
     addPred("ledgerInstruments", v.instrument);
     closeModal(); save(); render();
-  }, { note: "Cashback (flat or %) is subtracted; extra charges are added. Cancelled rows count as zero." });
+  }, { onReady: ov => wireLedgerTxModal(ov, null), note: "Cashback (flat or %) and extra charges apply only to spending (debit) rows. Cancelled rows count as zero." });
 }
 function editLedgerTx(id, i) {
   const L = ledgerById(id); if (!L) return;
-  formModal(`Edit transaction — ${L.person}`, ledgerTxFields(L.transactions[i]), v => {
-    Object.assign(L.transactions[i], ledgerTxVals(v));
+  const existing = L.transactions[i];
+  formModal(`Edit transaction — ${L.person}`, ledgerTxFields(existing), v => {
+    Object.assign(existing, ledgerTxVals(v, existing));
     addPred("ledgerInstruments", v.instrument);
     closeModal(); save(); render();
-  });
+  }, { onReady: ov => wireLedgerTxModal(ov, existing) });
 }
 function delLedgerTx(id, i) {
   const L = ledgerById(id); if (!L) return;
@@ -2801,7 +3025,7 @@ PAGES.goals = () => {
       ? (funding.hasSavings && funding.target > 0 && funding.saved >= funding.target ? "100% funded" : "Fulfilled")
       : (funding.hasSavings ? `${fmtPct(funding.funded)} funded` : "No savings recorded");
     return `<tr>
-      <td><b>${esc(g.name)}</b><div class="small muted">${esc(g.type || "")}</div></td>
+      <td><b>${esc(g.name)}</b><div class="small muted">${esc(g.type || "")}${g.countsAsCollege === "yes" ? `${g.type ? " · " : ""}college: yes` : g.countsAsCollege === "no" ? `${g.type ? " · " : ""}college: no` : ""}</div></td>
       <td class="num">
         ${g.currentMarketValue ? `<b>${fmtMoney(num(g.currentMarketValue))}</b><div class="small muted">market · goal: ${fmtMoney(num(g.value))}</div>` : fmtMoney(num(g.value))}
       </td>
@@ -2833,11 +3057,14 @@ PAGES.goals = () => {
 };
 function goalFields(g) {
   g = g || {};
+  const countsAsCollege = g.countsAsCollege === "yes" || g.countsAsCollege === "no" ? g.countsAsCollege : "";
   return [
     { name: "name", label: "Goal name", value: g.name || "", required: true },
     { type: "row", fields: [
       { name: "type", label: "Type", type: "combo", listKey: "goalTypes", value: g.type || "", allowEmpty: true },
       { name: "estimatedDate", label: "Estimated date", type: "date", value: (g.estimatedDate || "").slice(0, 10) }]},
+    { name: "countsAsCollege", label: "Counts as college cost", type: "select", value: countsAsCollege,
+      options: [["", "Auto"], ["yes", "Yes"], ["no", "No"]] },
     { type: "row", fields: [
       { name: "value", label: "Total value", type: "number", step: "any", value: g.value ?? "", required: true },
       { name: "savedSoFar", label: "Saved so far (optional)", type: "number", step: "any", min: "0", value: g.savedSoFar ?? "", placeholder: "Optional" }]},
@@ -2850,10 +3077,12 @@ function goalFields(g) {
 }
 function addGoal() {
   formModal("Add goal", goalFields(), v => {
-    DB.goals.push({ id: uid(), name: v.name, type: v.type, value: num(v.value), downPayment: num(v.downPayment),
+    const goal = { id: uid(), name: v.name, type: v.type, value: num(v.value), downPayment: num(v.downPayment),
       savedSoFar: v.savedSoFar === "" ? null : Math.max(0, num(v.savedSoFar)),
       loanAmount: num(v.loanAmount), interest: num(v.interest) / 100, tenureMonths: num(v.tenureMonths),
-      emi: 0, fulfilled: false, estimatedDate: v.estimatedDate });
+      emi: 0, fulfilled: false, estimatedDate: v.estimatedDate };
+    if (v.countsAsCollege === "yes" || v.countsAsCollege === "no") goal.countsAsCollege = v.countsAsCollege;
+    DB.goals.push(goal);
     closeModal(); save(); render();
   }, { note: "EMI is auto-computed from loan amount, rate and tenure." });
 }
@@ -2862,6 +3091,8 @@ function editGoal(i) {
     Object.assign(DB.goals[i], { name: v.name, type: v.type, value: num(v.value), downPayment: num(v.downPayment),
       savedSoFar: v.savedSoFar === "" ? null : Math.max(0, num(v.savedSoFar)),
       loanAmount: num(v.loanAmount), interest: num(v.interest) / 100, tenureMonths: num(v.tenureMonths), estimatedDate: v.estimatedDate });
+    if (v.countsAsCollege === "yes" || v.countsAsCollege === "no") DB.goals[i].countsAsCollege = v.countsAsCollege;
+    else delete DB.goals[i].countsAsCollege;
     closeModal(); save(); render();
   });
 }

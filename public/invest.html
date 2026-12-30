@@ -834,7 +834,7 @@ const del = url => fetch(url, {method: "DELETE"}).then(async r => {
 // asset-class → colour (categorical, tasteful)
 const CLASS_COLORS = {
   stocks: "#6366f1", mutual_funds: "#06b6d4", bonds: "#f59e0b",
-  managed_stocks: "#8b5cf6", other: "#64748b",
+  managed_stocks: "#8b5cf6", gold: "#d97706", other: "#64748b",
 };
 const classColor = c => CLASS_COLORS[c] || CLASS_COLORS.other;
 const prettyClass = c => c.replace(/_/g, " ");
@@ -1087,16 +1087,26 @@ function renderHero(ov) {
     : `<span class="fresh ok">● Up to date</span>`;
   const named = ov.people.filter(p => p.owner).length;
   const asOf = ov.as_of.latest ? ` · data as of <b>${esc(prettyDate(ov.as_of.latest))}</b>` : "";
+  const goldParts = [];
+  if (ov.gold) {
+    goldParts.push("incl. physical gold");
+    if (ov.gold.estimated_count) goldParts.push(`${ov.gold.estimated_count} est.`);
+    if (ov.gold.unpriced_count) goldParts.push(`${ov.gold.unpriced_count} unpriced`);
+  }
+  const goldSub = goldParts.length ? ` · <b>${esc(goldParts.join(" · "))}</b>` : "";
   document.getElementById("heroSub").innerHTML =
     `Across <b>${plural(t.accounts, "funded account")}</b>` +
-    (named ? ` · <b>${plural(named, "person", "people")}</b>` : "") + asOf + ` ${fresh}`;
+    (named ? ` · <b>${plural(named, "person", "people")}</b>` : "") + goldSub + asOf + ` ${fresh}`;
+  const estTag = t.estimated_count ? ` <span class="chip" title="Includes gold without a buy price, counted at today's value with zero gain">incl. est.</span>` : "";
+  const gainNote = (t.estimated_count || t.unpriced) ? `<div class="faint" style="font-size:.72rem;margin-top:.1rem">on known cost</div>` : "";
   document.getElementById("heroKpis").innerHTML =
-    `<div class="kpi"><div class="k">Invested</div><div class="v">${inr(t.invested)}</div></div>` +
-    `<div class="kpi"><div class="k">Total gain</div><div class="v">${gainSpan(t.gain, t.gain_pct)}</div></div>`;
+    `<div class="kpi"><div class="k">Invested${estTag}</div><div class="v">${inr(t.invested)}</div></div>` +
+    `<div class="kpi"><div class="k">Total gain</div><div class="v">${gainSpan(t.gain, t.gain_pct)}</div>${gainNote}</div>`;
 
   // allocation by asset class, from the same rows as the total so the two always add up
   const perClass = {};
   for (const a of ov.accounts) if (a.has_data) perClass[a.asset_class] = (perClass[a.asset_class] || 0) + a.value;
+  if (ov.gold && ov.gold.current > 0) perClass.gold = (perClass.gold || 0) + ov.gold.current;
   const classes = Object.entries(perClass).sort((a, b) => b[1] - a[1]);
   const total = t.value || 1;
   document.getElementById("alloc").hidden = classes.length === 0;
@@ -1153,12 +1163,19 @@ function renderPeople(ov) {
   if (PERSON_FILTER && !ov.people.some(p => ownerKey(p.owner) === PERSON_FILTER)) PERSON_FILTER = null;
   document.getElementById("people").innerHTML = ov.people.map(p => {
     const key = ownerKey(p.owner);
+    const goldFoot = [];
+    if (p.gold) {
+      if (p.gold.current > 0) goldFoot.push("incl. gold");
+      if (p.gold.estimated_count) goldFoot.push(`${p.gold.estimated_count} est.`);
+      if (p.gold.unpriced_count) goldFoot.push(`${p.gold.unpriced_count} unpriced`);
+    }
+    const acctFoot = p.accounts.length ? plural(p.accounts.length, "account") : (p.gold ? "gold only" : "0 accounts");
     return `<button class="pcard${p.owner ? "" : " unassigned"}" data-owner="${esc(key)}" aria-pressed="${PERSON_FILTER === key}" onclick="filterPerson(this.dataset.owner)">
       <span class="pc-name">${esc(p.owner || "Unassigned")}</span>
       <span class="pc-val">${inr(p.value)}</span>
       <span class="pc-gain">${gainSpan(p.gain, p.gain_pct)}</span>
       <span class="pc-bar"><i style="width:${hideValues ? 0 : Math.min(p.share, 100)}%"></i></span>
-      <span class="pc-foot">${hideValues ? "•••" : p.share.toFixed(1) + "%"} of total · ${plural(p.accounts.length, "account")}${p.owner ? "" : " · set an owner under Data and sync"}</span>
+      <span class="pc-foot">${hideValues ? "•••" : p.share.toFixed(1) + "%"} of total · ${esc(acctFoot)}${goldFoot.length ? " · " + esc(goldFoot.join(" · ")) : ""}${p.owner ? "" : " · set an owner under Data and sync"}</span>
     </button>`;
   }).join("");
   document.getElementById("people-hint").textContent = PERSON_FILTER
@@ -1171,9 +1188,10 @@ function filterPerson(key) {
 }
 
 function renderAccountsOverview(ov) {
-  document.getElementById("accounts-overview").hidden = ov.accounts.length === 0;
+  const hasGold = Boolean(ov.gold && (ov.gold.priced_count || ov.gold.estimated_count || ov.gold.unpriced_count));
+  document.getElementById("accounts-overview").hidden = ov.accounts.length === 0 && !hasGold;
   const rows = ov.accounts.filter(a => !PERSON_FILTER || (a.has_data && ownerKey(a.owner) === PERSON_FILTER));
-  document.querySelector("#acct-overview tbody").innerHTML = rows.map(a => {
+  let body = rows.map(a => {
     const chip = `<span class="chip" style="background:${classColor(a.asset_class)}22;color:${classColor(a.asset_class)}">${esc(prettyClass(a.asset_class))}</span>`;
     if (!a.has_data) {
       return `<tr class="dim-row"><td>${acctCell(a.id)}</td><td>${chip}</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td>no data yet</td></tr>`;
@@ -1187,13 +1205,38 @@ function renderAccountsOverview(ov) {
       <td class="num">${inr(a.value)}</td><td class="num">${inr(a.invested)}</td>
       <td class="num">${gainSpan(a.gain, a.gain_pct)}${dagger}</td>
       <td class="faint">${esc(prettyDate(a.as_of))}${flags.join("")}<br><small>${esc(a.source || "")}</small></td></tr>`;
-  }).join("") || `<tr><td colspan="6" class="faint">No accounts for this person.</td></tr>`;
+  }).join("");
+  const goldView = PERSON_FILTER
+    ? (ov.people.find(p => ownerKey(p.owner) === PERSON_FILTER) || {}).gold
+    : ov.gold;
+  if (goldView && (goldView.priced_count || goldView.estimated_count || goldView.unpriced_count)) {
+    const gChip = `<span class="chip" style="background:${classColor("gold")}22;color:${classColor("gold")}">gold</span>`;
+    const estBadge = goldView.estimated_count
+      ? ` <span class="chip" title="No buy price — counted at today's value with zero gain">${esc(goldView.estimated_count + " est.")}</span>` : "";
+    const unpricedBadge = goldView.unpriced_count
+      ? ` <span class="flag warn" title="No current value — excluded from totals">${esc(goldView.unpriced_count + " unpriced")}</span>` : "";
+    const gVal = goldView.current > 0 ? inr(goldView.current) : `<span class="flag warn">unpriced</span>`;
+    const gInv = goldView.invested > 0 ? `${inr(goldView.invested)}${estBadge}` : "—";
+    const gGain = goldView.priced_count > 0
+      ? gainSpan(goldView.gain, goldView.return_pct)
+      : (goldView.estimated_count > 0 ? `${signedInr(0)} <span class="faint">est.</span>` : "—");
+    const gName = `<div class="acct"><span class="avatar" style="background:${classColor("gold")}">Au</span><span class="meta">Physical Gold${PERSON_FILTER ? "" : ` <span class="owner-tag">· all owners</span>`}<br><small>Portfolio page</small></span></div>`;
+    body += `<tr><td>${gName}</td><td>${gChip}</td>
+      <td class="num">${gVal}</td><td class="num">${gInv}</td>
+      <td class="num">${gGain}</td>
+      <td class="faint">Family Finance${unpricedBadge}<br><small>manual / gold</small></td></tr>`;
+  }
+  document.querySelector("#acct-overview tbody").innerHTML = body || `<tr><td colspan="6" class="faint">No accounts for this person.</td></tr>`;
   const unpriced = rows.reduce((n, a) => n + (a.unpriced || 0), 0);
+  const estGold = goldView ? (goldView.estimated_count || 0) : 0;
+  const unpricedGold = goldView ? (goldView.unpriced_count || 0) : 0;
+  const notes = [];
+  if (unpriced) notes.push(`† ${plural(unpriced, "holding")} with no known cost basis ${unpriced === 1 ? "is" : "are"} carried at current value, so ${unpriced === 1 ? "it adds" : "they add"} nothing to the gain.`);
+  if (estGold) notes.push(`${plural(estGold, "gold entry", "gold entries")} without a buy price ${estGold === 1 ? "is" : "are"} counted at today's value as an estimate (zero gain, excluded from return %).`);
+  if (unpricedGold) notes.push(`${plural(unpricedGold, "gold entry", "gold entries")} without a current value ${unpricedGold === 1 ? "is" : "are"} shown as unpriced and excluded from totals.`);
   const note = document.getElementById("unpriced-note");
-  note.hidden = !unpriced;
-  note.textContent = unpriced
-    ? `† ${plural(unpriced, "holding")} with no known cost basis ${unpriced === 1 ? "is" : "are"} carried at current value, so ${unpriced === 1 ? "it adds" : "they add"} nothing to the gain.`
-    : "";
+  note.hidden = !notes.length;
+  note.textContent = notes.join(" ");
 }
 
 function renderFoldSummaries(ov, ctx) {
@@ -1245,9 +1288,11 @@ async function render() {
 
   // ---- onboarding vs. populated view ----
   const hasAccounts = accounts.length > 0;
-  document.getElementById("onboarding").hidden = hasAccounts;
-  document.getElementById("valueHero").hidden = !hasAccounts;
-  for (const id of ["attention", "people-section", "accounts-overview", "fold-label"]) document.getElementById(id).hidden = !hasAccounts;
+  const hasGold = Boolean(ov && ov.gold && (ov.gold.priced_count || ov.gold.estimated_count || ov.gold.unpriced_count));
+  const showOverview = hasAccounts || hasGold;
+  document.getElementById("onboarding").hidden = showOverview;
+  document.getElementById("valueHero").hidden = !showOverview;
+  for (const id of ["attention", "people-section", "accounts-overview", "fold-label"]) document.getElementById(id).hidden = !showOverview;
   if (!hasAccounts) openFold("fold-data");   // the add-account form lives there
   document.getElementById("accounts-empty").hidden = hasAccounts;
   // owner suggestions for the add-account form (known persons + invest owners)
@@ -1259,7 +1304,7 @@ async function render() {
   if (ov.error) {
     toast("Couldn't load the overview: " + ov.error, "err");
   } else {
-    if (hasAccounts) { renderHero(ov); renderAttention(ov); renderPeople(ov); renderAccountsOverview(ov); }
+    if (showOverview) { renderHero(ov); renderAttention(ov); renderPeople(ov); renderAccountsOverview(ov); }
     renderFoldSummaries(ov, {ipoHistory, bonds, signals, tokens, accounts});
   }
 

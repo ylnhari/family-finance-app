@@ -5,7 +5,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { loanState, incomeTotalsForYear, computeGoldGain, maturityInfo,
+const { loanState, incomeTotalsForYear, computeGoldTotals, computeGoldGain, maturityInfo,
         num, goalFunding, expenseTotal, externalHelpTotal, expenseGroupTotals,
         ledgerNet, ledgerCashback, ledgerTotals,
         findLikelyDuplicateRows } = require("../public/finance-math.js");
@@ -84,18 +84,35 @@ test("sample: a prepayment actually reduces interest vs the same loan without it
   assert.ok(withPre.sched.months <= without.sched.months, "prepayment doesn't lengthen loan");
 });
 
-test("sample: gold has both priced (gain shown) and unpriced entries", () => {
-  const priced = DB.gold.filter(g => g.purchasePrice != null && g.purchasePrice > 0);
-  const unpriced = DB.gold.filter(g => g.purchasePrice == null);
-  assert.ok(priced.length >= 1, "≥1 gold entry with buy price (demo gain calc)");
-  assert.ok(unpriced.length >= 1, "≥1 gold entry without buy price (demo skip)");
+test("sample: gold has priced, estimated (no buy price), and unpriced (no current value) entries", () => {
+  const priced = DB.gold.filter(g => g.perGramValue > 0 && g.purchasePrice != null && g.purchasePrice > 0);
+  const estimated = DB.gold.filter(g => g.perGramValue > 0 && g.purchasePrice == null);
+  const unpriced = DB.gold.filter(g => !(g.perGramValue > 0));
+  assert.ok(priced.length >= 1, "≥1 gold entry with rate + buy price (demo gain calc)");
+  assert.ok(estimated.length >= 1, "≥1 gold entry with rate and no buy price (demo estimate)");
+  assert.ok(unpriced.length >= 1, "≥1 gold entry with no current value (demo unpriced)");
   const g = computeGoldGain(DB.gold);
   assert.ok(g.inv > 0 && g.cur > 0, "gold gain computes over priced entries");
+  const gt = computeGoldTotals(DB.gold);
+  assert.ok(gt.estimatedCount >= 1 && gt.unpricedCount >= 1);
+  assert.equal(gt.returnPct, gt.pricedGain / gt.pricedInv, "return % excludes estimates");
 });
 
-test("sample: all gold rows carry a current per-gram rate (drives auto-fetch / apply-all)", () => {
-  assert.ok(DB.gold.length >= 1);
-  DB.gold.forEach(g => assert.ok(g.perGramValue > 0, "every gold row has a current rate"));
+test("sample: lending includes legacy cashback/extra values on repayment rows (warning demo)", () => {
+  const ignored = DB.ledgers.reduce((s, L) => s + ledgerTotals(L.transactions).ignoredExtrasCount, 0);
+  assert.ok(ignored >= 1, "≥1 repayment row with old cashback/extraCharges");
+});
+
+test("sample: FIRE demonstrates Portfolio NPS beating typed, typed EPF, school fee warning, and Goals beating planner college", () => {
+  const Fire = require("../public/fire-model.js");
+  const fire = Fire.buildFirePlan(DB, DB.settings.fire);
+  assert.strictEqual(fire.sources.epf.source, "typed");
+  assert.strictEqual(fire.sources.nps.source, "portfolio");
+  assert.strictEqual(fire.sources.nps.typedIgnored, true);
+  assert.strictEqual(fire.sources.school.source, "planner");
+  assert.strictEqual(fire.sources.school.differs, true);
+  assert.strictEqual(fire.sources.college.source, "goals");
+  assert.strictEqual(fire.sources.college.plannerIgnored, true);
 });
 
 test("sample: goals include loan-funded, cash, fulfilled, and a market-priced one", () => {

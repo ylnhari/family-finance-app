@@ -383,6 +383,15 @@ def _finances_persons():
         return []
 
 
+def _finances_gold():
+    try:
+        doc = read_data()
+        gold = doc.get("gold", [])
+        return gold if isinstance(gold, list) else []
+    except Exception:
+        return []
+
+
 def _finances_add_person(name):
     if not name:
         return
@@ -1349,7 +1358,7 @@ def main():
     else:
         DATA_DIR = os.path.abspath(args.data_dir)
     ensure_data(seed)
-    invest_api.set_finances_hooks(_finances_persons, _finances_add_person)
+    invest_api.set_finances_hooks(_finances_persons, _finances_add_person, _finances_gold)
 
     # Investment collections follow the same data root, so --demo / --data-dir
     # isolate them exactly like finances.json.

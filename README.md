@@ -84,17 +84,17 @@ Export / Import in Settings). To let someone else use the app, just give them th
 ## Features
 
 - **Dashboard** — net worth, where your salary goes, spending, allocation, cash and bank, loans, goals
-- **Income** — relational salary structure per family member: enter each component once, marked "Gross (counts in CTC)" or "CTC only"; **CTC = Gross + CTC-only items and In-Hand = Gross − Deductions are computed automatically** with input validation
-- **Expenses** — sections with predefined category & location dropdowns ("add new for reuse" or "custom for this entry"); each section can track location, person, or just category & amount. Mark outside help / family support sections as **External help received**; the single **With external help** comparison shows help-covered expenses and resulting savings while keeping in-hand income unchanged.
+- **Income** — relational salary structure per family member: enter each component once, marked "Gross (counts in CTC)" or "CTC only"; **CTC = Gross + CTC-only items and In-Hand = Gross − Deductions are computed automatically** with input validation. Yearly pay includes variable pay; one-time bonus is excluded from yearly pay everywhere and shown separately.
+- **Expenses** — sections with predefined category & location dropdowns ("add new for reuse" or "custom for this entry"); each section can track location, person, or just category & amount. **External Help** has its own editable section (add, edit, delete) using existing records; entries are counted once in the **With external help** comparison above and excluded from expenses. The Add/Edit External Help dialog only creates or edits external help entries, and saving an expense or section setting cannot turn an ordinary expense or section into external help or back. The **With external help** comparison shows help-covered expenses and resulting savings while keeping in-hand income unchanged.
 - **Monthly Investments** — SIPs, PF, NPS, gold schemes; tracks whether each comes from in-hand, gross or CTC
-- **Portfolio** — every holding with invested vs current value and returns, per owner, plus physical gold
+- **Portfolio** — every holding with invested vs current value and returns, per owner, plus physical gold. Gold is included in investments everywhere investments are totalled: buy price is optional, rows without a buy price count at today's value as an **estimate** with zero gain, rows without a current value show as **unpriced** (not zero), and return % uses known cost basis only.
 - **Loans**
   - add a new loan (EMI auto-calculated) **or add a loan you're already paying midway**: enter just the EMI, months remaining and rate — the app derives the outstanding principal
   - full **amortization schedule** with paid-months marker and CSV download
   - **prepayment what-if**: see interest and months saved by paying extra each month
   - standalone EMI calculator, attach files/links to each loan, mark closed
-- **Lending** — track money lent to or borrowed from people; stays outside net worth
-- **Goals** — future purchases with down-payment/loan/EMI planning; one click converts a goal into a live loan
+- **Lending** — track money lent to or borrowed from people; stays outside net worth. Cashback and extra charges apply only to spending (debit) rows — repayment (credit) rows do not offer, accept, or apply them in the UI, `ledger_store.py`, or `mcp_ledger_server.py` (any legacy stored values are kept untouched, flagged, and ignored in totals).
+- **Goals** — future purchases with down-payment/loan/EMI planning and an optional **Counts as college cost** override (`Auto` / `Yes` / `No`) for the FIRE planner; one click converts a goal into a live loan
 - **Cards** — wallet view of credit/debit cards with masked numbers (reveal on demand), benefits, lounge access, fees, activate/deactivate; filter by bank, owner, type (cards without a bank appear under "No Bank / Other").
 - **Documents** — drag-and-drop file storage in your data folder, plus saved links
 - **Settings** — currency & locale (works for any country), family members, export/import, full wipe
@@ -120,6 +120,11 @@ by category), why you need that much, what you can safely take out, how the mone
 pots for a child's education and health cover. Assumptions are folded away under *Adjust
 assumptions*. It reads your records live and works without Fold.
 
+Source rules on the FIRE page (nothing is counted twice, and the screen labels which source is used):
+- **EPF & NPS**: a Portfolio row beats a figure typed in the planner; the typed value is used only when no matching row exists. When only an excluded person holds the Portfolio row, the counted value is zero and the source is labelled as **Excluded** (never "From Portfolio").
+- **School fees**: the fee typed in the planner beats the Expenses row; when the two differ, the warning tells you where to change each figure (`School fees a year, now` on the FIRE page, or the matching row on the Expenses page).
+- **College**: open matching entries in Goals beat the planner Education pot. Each goal has an optional **Counts as college cost** field (`Auto`, `Yes`, `No`) in the Goals editor — `Yes`/`No` always beats the guess, and missing means `Auto`. Auto matching respects goal type (other types never count); `Education` goals count unless named school, tuition, admission to school, adult short course, or `reunion`/`gift`/`wedding`/`hoodie` (explicit terms `college`, `university`, `mbbs`, `med school`, `medical school`, `law school`, `business school`, `grad school`, `graduate school`, `school of engineering`, `higher studies`, `higher education` beat school/tuition exclusions); untyped/`Other` goals match those explicit terms, bare `degree` (except `360 degree`), or `medical`/`engineering` with an education word. Matched goals stay named on screen (with a note that the choice can be changed in Goals), and goals with a loan state that only the cash share is counted.
+
 The FIRE page (`/fire`) can pull balances, investments and spending from your
 [Fold](https://fold.money/mcp) account, read only. It is optional and off until you tick **Use Fold**; the app works fully without it, and a failed sync
 keeps the last saved data. Choose **Connect Fold** and sign in on Fold's
@@ -144,11 +149,14 @@ all three across different accounts. See [`docs/BROKER-SETUP.md`](docs/BROKER-SE
 for the full broker-connection walkthrough.
 
 - **Answers first, detail on demand.** The front page leads with the total value, what was
-  invested and the gain, then a **Needs your attention** strip (IPOs to decide, bond payouts,
-  flagged positions, accounts whose data is out of date or whose sync is failing, accounts with
-  no owner), a **By person** card per owner (select one to filter), and an **Accounts** table of
-  value, invested, gain and data age. IPOs, bonds, flagged positions and broker sync / account
-  management sit below as collapsed sections, each with a one-line summary.
+  invested and the gain (including physical gold from the Portfolio page, with `est.` /
+  `unpriced` labels and return % computed on known cost basis only), then a **Needs your
+  attention** strip (IPOs to decide, bond payouts, flagged positions, accounts whose data is out
+  of date or whose sync is failing, accounts with no owner), a **By person** card per owner
+  (select one to filter), and an **Accounts** table of value, invested, gain and data age
+  (plus a read-only **Physical Gold** row; gold is never double-counted on the main dashboard's
+  Live Investments widget). IPOs, bonds, flagged positions and broker sync / account management
+  sit below as collapsed sections, each with a one-line summary.
 - **Consolidated holdings** across brokers: Zerodha Kite (multiple accounts), Upstox,
   Coin mutual funds, Wint Wealth bonds (multiple accounts), smallcase — one net-worth
   view instead of five broker apps.
@@ -198,8 +206,9 @@ ships blank in the tracked example, and the app runs fine with none of them set.
   `python invest_cli.py import kite-1 imports/holdings.csv`.
 - `daily_brief.py` — pushes an IPO-alert / Wint-refresh-reminder summary (never portfolio
   values) to your phone via [ntfy.sh](https://ntfy.sh) (needs the dedicated
-  `INVESTMENTS_NTFY_TOPIC` in `.env`). Run
-  it directly with `python daily_brief.py`, or schedule it — see
+  `INVESTMENTS_NTFY_TOPIC` in `.env`). When run directly, it also prints a local-only
+  portfolio total including physical gold (with `est.` / `unpriced` labels; never pushed
+  to ntfy). Run it directly with `python daily_brief.py`, or schedule it — see
   [`docs/NOTIFICATIONS.md`](docs/NOTIFICATIONS.md) for what it sends, ntfy.sh setup, and
   both Windows Task Scheduler and cron examples.
 - `refresh_tokens.py` — unattended morning broker token refresh, for anyone who'd

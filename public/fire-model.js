@@ -5,7 +5,7 @@
   "use strict";
 
   const isNode = typeof module !== "undefined" && module.exports && typeof require === "function";
-  const fm = isNode ? require("./finance-math.js") : { num, isCashBalance, loanState, incomeTotalsForYear, expenseTotal, externalHelpTotal, expenseGroupTotals };
+  const fm = isNode ? require("./finance-math.js") : { num, isCashBalance, loanState, incomeTotalsForYear, expenseTotal, externalHelpTotal, expenseGroupTotals, computeGoldTotals };
   const Plan = isNode ? require("./fire-plan-model.js") : root.FirePlanModel;
 
   const DEFAULT_TOGGLES = Object.freeze({ includeGold: true, includeRealEstate: false, includeGoals: true });
@@ -21,7 +21,7 @@
   const PLAN_KEYS = Object.freeze([...new Set([...Object.keys(Plan.DEFAULTS), ...Object.keys(BLANK)])]
     .filter(key => key !== "startMonth" && key !== "loans" && !LIVE_KEYS.includes(key)));
   /* Bump when the calculation changes, so history is not compared across formulas. */
-  const CORPUS_MODEL_VERSION = 4;
+  const CORPUS_MODEL_VERSION = 5;
   const HISTORY_LIMIT = 120;
   const finite = value => typeof value === "number" && Number.isFinite(value);
   const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj || {}, key);
@@ -86,6 +86,42 @@
 
   const isLiquidity = row => fm.isCashBalance(row);
 
+  /* Goal types offered by the app include Car, Home, Family Function, Travel, Education
+     (plus blank/untyped or user-added types like Other or Gadget).
+     An explicit countsAsCollege override ("yes" | "no") always beats the Auto guess;
+     missing / empty / "auto" uses the guess below. */
+  const EXPLICIT_COLLEGE_RE = /\b(?:college|universit(?:y|ies)|mbbs|med(?:ical)?\s+school|law\s+school|business\s+school|grad(?:uate)?\s+school|school\s+of\s+engineering|higher\s+studies|higher\s+education)\b/i;
+  const NON_COLLEGE_SCHOOL_TUITION_RE = /\b(?:school(?:ing)?|pre-?\s*school|play\s*school|kindergarten|nursery|lkg|ukg|tuitions?|admission\s+to\s+school)\b/i;
+  const ADULT_SHORT_COURSE_RE = /\b(?:short\s+course|crash\s+course|refresher\s+course|certificate\s+course|certification(?:\s+course)?|bootcamp|boot\s*camp|workshop|adult\s+(?:[\w-]+\s+){0,2}course)\b/i;
+  const NEVER_COLLEGE_NAME_RE = /\b(?:reunion|gifts?|weddings?|hoodies?)\b/i;
+  const DEGREE_RE = /\bdegree\b/i;
+  const DEGREE_360_RE = /\b360[\s-]+degrees?\b/i;
+  const UNTYPED_BARE_EDU_RE = /\b(?:engineering|medical)\b/i;
+  const UNTYPED_EDU_CONTEXT_RE = /\b(?:college|universit(?:y|ies)|studies|study|course|program(?:me)?|seat|school\s+of|mbbs|higher\s+education|higher\s+studies|admission)\b/i;
+
+  function isCollegeGoal(goal) {
+    if (!goal) return false;
+    const rawOverride = goal.countsAsCollege;
+    const override = typeof rawOverride === "boolean"
+      ? (rawOverride ? "yes" : "no")
+      : String(rawOverride || "").trim().toLowerCase();
+    if (override === "yes") return true;
+    if (override === "no") return false;
+    const type = String(goal.type || "").trim().toLowerCase();
+    const name = String(goal.name || "").trim();
+    if (NEVER_COLLEGE_NAME_RE.test(name) || ADULT_SHORT_COURSE_RE.test(name)) return false;
+    if (type === "education") {
+      if (EXPLICIT_COLLEGE_RE.test(name)) return true;
+      return !NON_COLLEGE_SCHOOL_TUITION_RE.test(name);
+    }
+    if (type === "" || type === "other") {
+      if (EXPLICIT_COLLEGE_RE.test(name)) return true;
+      if (DEGREE_RE.test(name) && !DEGREE_360_RE.test(name)) return true;
+      return UNTYPED_BARE_EDU_RE.test(name) && UNTYPED_EDU_CONTEXT_RE.test(name);
+    }
+    return false;
+  }
+
   function goalReserve(goal) {
     if (!goal || goal.fulfilled) return 0;
     const hasMarket = goal.currentMarketValue !== null && goal.currentMarketValue !== undefined && String(goal.currentMarketValue).trim() !== "";
@@ -121,6 +157,8 @@
     const chosenNow = { ...Plan.DEFAULTS, ...settings.plan, ...settings.edits };
     const inSchool = fm.num(chosenNow.childAge) >= fm.num(chosenNow.schoolStartAge) && fm.num(chosenNow.childAge) < fm.num(chosenNow.collegeAge);
     const isSchoolFee = row => /school ?fees?|tuition/i.test(String((row && row.category) || ""));
+    const schoolRows = inSchool ? expenses.filter(isSchoolFee) : [];
+    const schoolCategories = [...new Set(schoolRows.map(r => [r.group, r.category].filter(Boolean).join(" → ")).filter(Boolean))];
     const living = inSchool ? expenses.filter(row => !isSchoolFee(row)) : expenses;
     const spending = fm.expenseTotal(living, groupMeta);
     const schoolListed = householdExpense - spending;
@@ -141,27 +179,29 @@
       if (isLiquidity(row)) continue; /* bank and wallet balances are never counted */
       financialAssets += value;
     }
-    const physicalGold = (Array.isArray(doc.gold) ? doc.gold : []).filter(row => !left.has(String((row && row.person) || "")))
-      .reduce((sum, row) => sum + clamp0(row && row.grams) * clamp0(row && row.perGramValue), 0);
+    const keptGoldRows = (Array.isArray(doc.gold) ? doc.gold : []).filter(row => !left.has(String((row && row.person) || "")));
+    const goldStats = fm.computeGoldTotals(keptGoldRows);
+    const physicalGold = goldStats.cur;
     if (settings.includeGold) financialAssets += physicalGold;
 
-    const goalItems = (Array.isArray(doc.goals) ? doc.goals : []).filter(goal => goal && !goal.fulfilled).map(goal => ({
+    /* An education goal and the college pot are the same money. When a college goal
+       exists (and open goals are included), Goals beats the planner Education pot;
+       it is never counted in both. Match directly per goal (never by id alone) so
+       un-id'd goals cannot collide. */
+    const rawGoals = (Array.isArray(doc.goals) ? doc.goals : []).filter(goal => goal && !goal.fulfilled);
+    const taggedGoals = rawGoals.map(goal => ({
       id: String(goal.id || ""),
       name: String(goal.name || "Goal"),
       amount: goalReserve(goal),
+      loanAmount: clamp0(goal.loanAmount),
       treatment: clamp0(goal.loanAmount) ? "planned cash share" : "full current target",
+      _isCollege: isCollegeGoal(goal),
     })).filter(item => item.amount > 0);
-    /* An education goal and the college pot are the same money, so it is counted once, in the pot. */
-    /* Only a goal that is plainly the college bill: named so, or an education goal dated near the college year. */
-    const chosenPlan = { ...Plan.DEFAULTS, ...settings.plan, ...settings.edits };
-    const collegeYear = Number(asOf.slice(0, 4)) + Math.round(fm.num(chosenPlan.collegeAge) - fm.num(chosenPlan.childAge));
-    const isCollege = goal => /college|universit|degree|engineering|under-?grad/i.test(String(goal.name || ""))
-      || (/educat/i.test(String(goal.type || "")) && Math.abs(Number(String(goal.estimatedDate || "").slice(0, 4)) - collegeYear) <= 3);
-    const forSchooling = new Set((Array.isArray(doc.goals) ? doc.goals : [])
-      .filter(goal => goal && isCollege(goal)).map(goal => String(goal.id || "")));
-    const goalTotal = collegeCost => !settings.includeGoals ? 0 : goalItems
-      .filter(item => !(collegeCost > 0 && forSchooling.has(item.id))).reduce((sum, item) => sum + item.amount, 0);
-    const otherGoals = goalTotal(clamp0({ ...settings.plan, ...settings.edits }.collegeCost));
+    const goalItems = taggedGoals.map(({ _isCollege, ...item }) => item);
+    const collegeGoals = settings.includeGoals ? taggedGoals.filter(item => item._isCollege) : [];
+    const collegeGoalsTotal = collegeGoals.reduce((sum, item) => sum + item.amount, 0);
+    const otherGoals = !settings.includeGoals ? 0 : taggedGoals
+      .filter(item => !item._isCollege).reduce((sum, item) => sum + item.amount, 0);
 
     const loans = [];
     for (const loan of (Array.isArray(doc.loans) ? doc.loans : [])) {
@@ -179,42 +219,153 @@
     /* Saved plan first, then this session's edits, over blank-slate defaults. */
     const assumed = (chosen) => {
       const a = { ...BLANK, age: 35, retireMonthly: spending, stayMonthly: spending, ...chosen };
-      if (schoolListed > 0 && !(chosen && "schoolNowYearly" in chosen)) a.schoolNowYearly = schoolListed * 12;
-      /* EPF and NPS are typed for the whole household. With people left out, keep the kept
-         owners' rows, and of the part no row explains, their share of the other money. */
+      /* School fee: planner figure beats the Expenses row; warn when the two differ; never count both. */
+      const hasTypedSchool = Boolean(chosen && own(chosen, "schoolNowYearly"));
+      const typedSchoolYearly = hasTypedSchool ? clamp0(chosen.schoolNowYearly) : null;
+      const listedSchoolYearly = inSchool && schoolListed > 0 ? schoolListed * 12 : 0;
+      let schoolSource;
+      if (inSchool && schoolListed > 0) {
+        if (hasTypedSchool) {
+          a.schoolNowYearly = typedSchoolYearly;
+          schoolSource = {
+            source: "planner",
+            value: typedSchoolYearly,
+            typedValue: typedSchoolYearly,
+            expensesMonthly: schoolListed,
+            expensesYearly: listedSchoolYearly,
+            categories: schoolCategories,
+            differs: Math.abs(typedSchoolYearly - listedSchoolYearly) > 1,
+          };
+        } else {
+          a.schoolNowYearly = listedSchoolYearly;
+          schoolSource = {
+            source: "expenses",
+            value: listedSchoolYearly,
+            typedValue: null,
+            expensesMonthly: schoolListed,
+            expensesYearly: listedSchoolYearly,
+            categories: schoolCategories,
+            differs: false,
+          };
+        }
+      } else {
+        a.schoolNowYearly = hasTypedSchool ? typedSchoolYearly : 0;
+        schoolSource = {
+          source: hasTypedSchool ? "planner" : "none",
+          value: a.schoolNowYearly,
+          typedValue: typedSchoolYearly,
+          expensesMonthly: 0,
+          expensesYearly: 0,
+          categories: [],
+          differs: false,
+        };
+      }
+      /* College: an open matching entry in Goals beats the planner Education pot; never count both. */
+      const plannerCollege = clamp0(chosen && chosen.collegeCost);
+      const useCollegeGoals = settings.includeGoals && collegeGoals.length > 0;
+      a.collegeCost = useCollegeGoals ? collegeGoalsTotal : plannerCollege;
+      const collegeSource = useCollegeGoals
+        ? {
+            source: "goals",
+            value: collegeGoalsTotal,
+            plannerValue: plannerCollege,
+            plannerIgnored: plannerCollege > 0,
+            hasLoan: collegeGoals.some(item => item.loanAmount > 0),
+            goals: collegeGoals.map(item => ({
+              id: item.id,
+              name: item.name,
+              amount: item.amount,
+              loanAmount: item.loanAmount,
+              treatment: item.treatment,
+            })),
+          }
+        : {
+            source: plannerCollege > 0 ? "planner" : "none",
+            value: plannerCollege,
+            plannerValue: plannerCollege,
+            plannerIgnored: false,
+            hasLoan: false,
+            goals: [],
+          };
+      /* EPF and NPS: a Portfolio row beats a figure typed in the planner; use the typed
+         figure only when there is no row; never count both. */
       const epfRow = /\be?pf\b|\bvpf\b|provident/i, npsRow = /\bnps\b/i;
-      const sumRows = test => (Array.isArray(doc.portfolio) ? doc.portfolio : [])
-        .filter(row => row && test(row)).reduce((sum, row) => sum + clamp0(row.currentValue), 0);
+      const eligibleRows = (Array.isArray(doc.portfolio) ? doc.portfolio : [])
+        .filter(row => row && !isLiquidity(row) && (settings.includeRealEstate || !isRealEstate(row)) && clamp0(row.currentValue) > 0);
+      const sumRows = rows => rows.reduce((sum, row) => sum + clamp0(row.currentValue), 0);
       const kept = row => !left.has(holder(row));
-      const other = row => !epfRow.test(String(row.category || "")) && !npsRow.test(String(row.category || ""))
-        && !isLiquidity(row) && (settings.includeRealEstate || !isRealEstate(row));
+      const other = row => !epfRow.test(String(row.category || "")) && !npsRow.test(String(row.category || ""));
       const goldBy = test => !settings.includeGold ? 0 : (Array.isArray(doc.gold) ? doc.gold : [])
         .filter(row => row && test(String(row.person || "")))
         .reduce((sum, row) => sum + clamp0(row.grams) * clamp0(row.perGramValue), 0);
-      const allOther = sumRows(other) + goldBy(() => true);
+      const allOther = sumRows(eligibleRows.filter(other)) + goldBy(() => true);
       /* Nothing to take a share by: the figure stays while anyone is still counted. */
       const keptShare = allOther > 0
-        ? (sumRows(row => other(row) && kept(row)) + goldBy(name => !left.has(name))) / allOther
+        ? (sumRows(eligibleRows.filter(row => other(row) && kept(row))) + goldBy(name => !left.has(name))) / allOther
         : (owners.some(name => !left.has(name)) ? 1 : 0);
-      const ownPart = (typed, pattern) => {
-        if (!left.size) return clamp0(typed);
-        const match = row => pattern.test(String(row.category || ""));
-        const unexplained = Math.max(0, clamp0(typed) - sumRows(match));
-        return Math.min(clamp0(typed), sumRows(row => match(row) && kept(row)) + unexplained * keptShare);
+      const resolveLocked = (typed, pattern) => {
+        const typedValue = clamp0(typed);
+        const matches = eligibleRows.filter(row => pattern.test(String(row.category || "")));
+        if (matches.length > 0) {
+          const keptMatches = matches.filter(kept);
+          const excludedMatches = matches.filter(r => !kept(r));
+          const allRows = [...new Set(matches.map(r => String(r.category || "")).filter(Boolean))];
+          const excludedOwners = [...new Set(excludedMatches.map(holder))];
+          if (keptMatches.length === 0) {
+            return {
+              source: "excluded",
+              value: 0,
+              typedValue,
+              portfolioValue: 0,
+              typedIgnored: typedValue > 0,
+              rows: [],
+              allRows,
+              excludedOwners,
+            };
+          }
+          const used = sumRows(keptMatches);
+          return {
+            source: "portfolio",
+            value: used,
+            typedValue,
+            portfolioValue: used,
+            typedIgnored: typedValue > 0,
+            rows: [...new Set(keptMatches.map(r => String(r.category || "")).filter(Boolean))],
+            allRows,
+            excludedOwners,
+          };
+        }
+        const used = left.size ? typedValue * keptShare : typedValue;
+        return {
+          source: typedValue > 0 ? "typed" : "none",
+          value: used,
+          typedValue,
+          portfolioValue: 0,
+          typedIgnored: false,
+          rows: [],
+          allRows: [],
+        };
       };
-      a.epf = ownPart(a.epf, epfRow);
-      a.nps = ownPart(a.nps, npsRow);
-      a.otherGoals = chosen && "otherGoals" in chosen ? chosen.otherGoals : goalTotal(clamp0(a.collegeCost));
+      const epfSource = resolveLocked(a.epf, epfRow);
+      const npsSource = resolveLocked(a.nps, npsRow);
+      a.epf = epfSource.value;
+      a.nps = npsSource.value;
+      a.otherGoals = chosen && "otherGoals" in chosen ? chosen.otherGoals : otherGoals;
       if (ages.length) a.age = Math.round(Math.max(...ages) * 100) / 100;
       const locked = Math.min(financialAssets, clamp0(a.epf) + clamp0(a.nps));
       const share = Math.min(1, clamp0(a.npsShare));
-      return { ...Plan.DEFAULTS, ...a, startMonth: asOf.slice(0, 7), loans, takeHome, nowMonthly: spending, otherMonthly: 0,
-        investments: financialAssets - locked, cash: Math.max(0, ownCash - clamp0(a.protectedLiabilities)),
-        investMonthly: cashInvestment, epfMonthly: payrollInvestment * (1 - share), npsMonthly: payrollInvestment * share };
+      return {
+        values: { ...Plan.DEFAULTS, ...a, startMonth: asOf.slice(0, 7), loans, takeHome, nowMonthly: spending, otherMonthly: 0,
+          investments: financialAssets - locked, cash: Math.max(0, ownCash - clamp0(a.protectedLiabilities)),
+          investMonthly: cashInvestment, epfMonthly: payrollInvestment * (1 - share), npsMonthly: payrollInvestment * share },
+        sources: { epf: epfSource, nps: npsSource, school: schoolSource, college: collegeSource },
+      };
     };
-    const inputs = assumed(settings.plan);
+    const inputs = assumed(settings.plan).values;
     const budget = Object.values(settings.retireSplit).reduce((sum, value) => sum + value, 0);
-    const effective = assumed({ ...settings.plan, ...settings.edits, ...(Object.keys(settings.retireSplit).length ? { retireMonthly: budget, stayMonthly: budget } : {}) });
+    const effectiveBuilt = assumed({ ...settings.plan, ...settings.edits, ...(Object.keys(settings.retireSplit).length ? { retireMonthly: budget, stayMonthly: budget } : {}) });
+    const effective = effectiveBuilt.values;
+    const sources = effectiveBuilt.sources;
     /* What each person holds, whether or not they are counted. */
     const heldBy = name => (Array.isArray(doc.portfolio) ? doc.portfolio : [])
       .filter(row => holder(row) === name && !isLiquidity(row) && (settings.includeRealEstate || !isRealEstate(row)))
@@ -230,7 +381,7 @@
     if (!(financialAssets + ownCash > 0)) missing.push({ key: "assets", label: "Portfolio or gold", route: "portfolio", required: false });
     if (!(cashInvestment + payrollInvestment > 0)) missing.push({ key: "investing", label: "Monthly investments", route: "investments", required: false });
     return {
-      asOf, inputs, effective, loans, goalItems, missing, settings,
+      asOf, inputs, effective, sources, loans, goalItems, missing, settings,
       owners: owners.map(name => ({ name, counted: !left.has(name), value: heldBy(name) }))
         .filter(owner => owner.value > 0 || !owner.counted || allPersons.some(person => person && person.name === owner.name)),
       spendGroups,
@@ -239,7 +390,7 @@
         { key: "includeRealEstate", label: "Include real estate", value: settings.includeRealEstate },
         { key: "includeGoals", label: "Include open app goals", value: settings.includeGoals },
       ],
-      mapping: { takeHome, householdExpense, outsideHelp, cashInvestment, payrollInvestment, financialAssets, ownCash, physicalGold, excludedRealEstate, otherGoals },
+      mapping: { takeHome, householdExpense, outsideHelp, cashInvestment, payrollInvestment, financialAssets, ownCash, physicalGold, unpricedGoldCount: goldStats.unpricedCount, excludedRealEstate, otherGoals },
     };
   }
 
@@ -364,7 +515,7 @@
   const api = {
     CORPUS_MODEL_VERSION, LIVE_KEYS, PLAN_KEYS, DEFAULT_TOGGLES, cleanPlan, fireHistoryEntry, recordFireHistory,
     compareFireHistory, movementText, addMonths, normalizeFireSettings,
-    ageAt, isRealEstate, isLiquidity, goalReserve, buildFirePlan, computeFirePlan,
+    ageAt, isRealEstate, isLiquidity, isCollegeGoal, goalReserve, buildFirePlan, computeFirePlan,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.FireModel = api;

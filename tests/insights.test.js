@@ -393,6 +393,22 @@ test("months saved before cash balances were left out do not show as a fall", ()
   assert.equal(trend.hasTrend, false);
 });
 
+test("computeHomeTotals includes estimated gold in investment totals without distorting return %", () => {
+  const t = computeHomeTotals(makeTestDB({
+    gold: [
+      { id: "g1", person: "Member A", grams: 10, perGramValue: 7000, purchasePrice: 5000 },
+      { id: "g2", person: "Member A", grams: 5, perGramValue: 7000, purchasePrice: null },
+      { id: "g3", person: "Member A", grams: 2, perGramValue: null, purchasePrice: null },
+    ],
+  }));
+  assert.equal(t.totalInvestmentsCurrent, 650000 + 70000 + 35000);
+  assert.equal(t.totalInvestmentsInvested, 500000 + 50000 + 35000);
+  assert.equal(t.totalInvestmentsGain, 150000 + 20000);
+  assert.ok(Math.abs(t.totalInvestmentsReturnPct - (170000 / 550000)) < 1e-9);
+  assert.equal(t.goldTotals.unpricedCount, 1);
+  assert.equal(t.goldTotals.estimatedCount, 1);
+});
+
 test("biggestCostSectionInsight ranks Loan EMIs and Investments alongside living expense groups", () => {
   const invBig = biggestCostSectionInsight({
     outflow: 100000,

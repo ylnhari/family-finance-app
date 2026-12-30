@@ -18,7 +18,7 @@
         "childAge": 6,
         "schoolNowYearly": 90000,
         "schoolRetireYearly": 70000,
-        "collegeCost": 2000000,
+        "collegeCost": 1800000,
         "floaterYearly": 30000,
         "parentsYearly": 60000,
         "parentAge1": 64,
@@ -807,6 +807,13 @@
       "person": "Priya",
       "grams": 65,
       "perGramValue": 7200,
+      "purchasePrice": null
+    },
+    {
+      "id": "gold04",
+      "person": "Arjun",
+      "grams": 15,
+      "perGramValue": null,
       "purchasePrice": null
     }
   ],
@@ -1603,8 +1610,8 @@
     {
       "month": "2026-10",
       "cashExcluded": true,
-      "model": 4,
-      "assumptions": "[true,false,true,[[\"childAge\",6],[\"cityNow\",\"Work city\"],[\"cityRetire\",\"Home town\"],[\"collegeCost\",2000000],[\"emergencyMonths\",12],[\"epf\",900000],[\"floaterYearly\",30000],[\"healthBuffer\",800000],[\"houseCost\",2500000],[\"nps\",300000],[\"parentAge1\",64],[\"parentAge2\",61],[\"parentsYearly\",60000],[\"partTimeMonthly\",30000],[\"passiveMonthly\",15000],[\"retireMonthly\",90000],[\"salaryGrowth\",0.07],[\"schoolNowYearly\",90000],[\"schoolRetireYearly\",70000],[\"stayMonthly\",120000]]]",
+      "model": 5,
+      "assumptions": "[true,false,true,[[\"childAge\",6],[\"cityNow\",\"Work city\"],[\"cityRetire\",\"Home town\"],[\"collegeCost\",1800000],[\"emergencyMonths\",12],[\"epf\",900000],[\"floaterYearly\",30000],[\"healthBuffer\",800000],[\"houseCost\",2500000],[\"nps\",300000],[\"parentAge1\",64],[\"parentAge2\",61],[\"parentsYearly\",60000],[\"partTimeMonthly\",30000],[\"passiveMonthly\",15000],[\"retireMonthly\",90000],[\"salaryGrowth\",0.07],[\"schoolNowYearly\",90000],[\"schoolRetireYearly\",70000],[\"stayMonthly\",120000]]]",
       "status": "funded",
       "fiMonth": "2042-05",
       "target": 56400000,
@@ -1618,8 +1625,8 @@
     {
       "month": "2026-11",
       "cashExcluded": true,
-      "model": 4,
-      "assumptions": "[true,false,true,[[\"childAge\",6],[\"cityNow\",\"Work city\"],[\"cityRetire\",\"Home town\"],[\"collegeCost\",2000000],[\"emergencyMonths\",12],[\"epf\",900000],[\"floaterYearly\",30000],[\"healthBuffer\",800000],[\"houseCost\",2500000],[\"nps\",300000],[\"parentAge1\",64],[\"parentAge2\",61],[\"parentsYearly\",60000],[\"partTimeMonthly\",30000],[\"passiveMonthly\",15000],[\"retireMonthly\",90000],[\"salaryGrowth\",0.07],[\"schoolNowYearly\",90000],[\"schoolRetireYearly\",70000],[\"stayMonthly\",120000]]]",
+      "model": 5,
+      "assumptions": "[true,false,true,[[\"childAge\",6],[\"cityNow\",\"Work city\"],[\"cityRetire\",\"Home town\"],[\"collegeCost\",1800000],[\"emergencyMonths\",12],[\"epf\",900000],[\"floaterYearly\",30000],[\"healthBuffer\",800000],[\"houseCost\",2500000],[\"nps\",300000],[\"parentAge1\",64],[\"parentAge2\",61],[\"parentsYearly\",60000],[\"partTimeMonthly\",30000],[\"passiveMonthly\",15000],[\"retireMonthly\",90000],[\"salaryGrowth\",0.07],[\"schoolNowYearly\",90000],[\"schoolRetireYearly\",70000],[\"stayMonthly\",120000]]]",
       "status": "funded",
       "fiMonth": "2042-04",
       "target": 56100000,

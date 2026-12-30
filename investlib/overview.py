@@ -46,8 +46,9 @@ def _account_rows(accounts: list, holdings: dict, sync: dict, today: date) -> li
             "positions": len(rows),
             "value": totals["current"],
             "invested": totals["invested"],
+            "priced_invested": portfolio.priced_cost_basis(rows),
             "gain": totals["gain"],
-            "gain_pct": _pct(totals["gain"], totals["invested"]),
+            "gain_pct": _pct(totals["gain"], portfolio.priced_cost_basis(rows)),
             "unpriced": totals["unpriced"],
             "as_of": as_of,
             "age_days": age,
@@ -59,7 +60,7 @@ def _account_rows(accounts: list, holdings: dict, sync: dict, today: date) -> li
     return out
 
 
-def _people(account_rows: list, total_value: float) -> list:
+def _people(account_rows: list, total_value: float, gold_rows: list = None) -> list:
     """One entry per owner (matched ignoring case/spacing), unassigned last."""
     groups = {}
     for a in account_rows:
@@ -67,24 +68,47 @@ def _people(account_rows: list, total_value: float) -> list:
             continue
         key = _person_key(a["owner"])
         g = groups.setdefault(key, {"owner": a["owner"], "value": 0.0, "invested": 0.0,
-                                    "unpriced": 0, "accounts": []})
+                                    "priced_invested": 0.0, "unpriced": 0, "accounts": []})
         g["value"] += a["value"]
         g["invested"] += a["invested"]
+        g["priced_invested"] += a.get("priced_invested", a["invested"])
         g["unpriced"] += a["unpriced"]
         g["accounts"].append(a["id"])
+    if gold_rows:
+        by_owner = {}
+        for row in gold_rows:
+            if not isinstance(row, dict):
+                continue
+            owner = (row.get("person") or "").strip()
+            key = _person_key(owner)
+            by_owner.setdefault(key, {"owner": owner, "rows": []})["rows"].append(row)
+        for key, bucket in by_owner.items():
+            gt = portfolio.gold_totals(bucket["rows"])
+            if not (gt["priced_count"] or gt["estimated_count"] or gt["unpriced_count"]):
+                continue
+            g = groups.setdefault(key, {"owner": bucket["owner"], "value": 0.0, "invested": 0.0,
+                                        "priced_invested": 0.0, "unpriced": 0, "accounts": []})
+            g["value"] += gt["current"]
+            g["invested"] += gt["invested"]
+            g["priced_invested"] += gt["priced_invested"]
+            g["unpriced"] += gt["unpriced_count"]
+            g["gold"] = gt
     people = []
     for g in groups.values():
         gain = g["value"] - g["invested"]
-        people.append({
+        entry = {
             "owner": g["owner"],
             "value": round(g["value"], 2),
             "invested": round(g["invested"], 2),
             "gain": round(gain, 2),
-            "gain_pct": _pct(gain, g["invested"]),
+            "gain_pct": _pct(gain, g["priced_invested"]),
             "share": round(g["value"] / total_value * 100, 1) if total_value else 0.0,
             "unpriced": g["unpriced"],
             "accounts": g["accounts"],
-        })
+        }
+        if "gold" in g:
+            entry["gold"] = g["gold"]
+        people.append(entry)
     people.sort(key=lambda p: (p["owner"] == "", -p["value"]))
     return people
 
@@ -130,8 +154,14 @@ def _attention(account_rows: list, today: date) -> dict:
     }
 
 
-def build(today: date = None) -> dict:
-    """The whole front page: total, people, accounts, attention. Empty store -> zeros."""
+def build(today: date = None, gold_rows: list = None) -> dict:
+    """The whole front page: total, people, accounts, attention. Empty store -> zeros.
+
+    When gold_rows (from finances.json) are provided and non-empty, physical gold is
+    included in `total`, `people`, and returned under `gold` with estimate/unpriced
+    metadata. Gold is never added to `accounts`, so the main app's Live Investments
+    dashboard widget (which reads unassigned accounts only) never counts gold twice.
+    """
     today = today or date.today()
     accounts = store.accounts()
     holdings = portfolio.all_holdings()
@@ -139,19 +169,38 @@ def build(today: date = None) -> dict:
 
     every_row = [r for a in accounts for r in (holdings.get(a["id"]) or {}).get("rows", [])]
     totals = portfolio.position_totals(every_row)
+    known_cost_base = portfolio.priced_cost_basis(every_row)
+    gold = portfolio.gold_totals(gold_rows) if gold_rows else None
+    has_gold = bool(gold and (gold["priced_count"] or gold["estimated_count"] or gold["unpriced_count"]))
     dated = sorted(a["as_of"] for a in account_rows if a["has_data"] and a["as_of"])
-    return {
-        "total": {
-            "value": totals["current"],
-            "invested": totals["invested"],
-            "gain": totals["gain"],
-            "gain_pct": _pct(totals["gain"], totals["invested"]),
-            "unpriced": totals["unpriced"],
-            "accounts": sum(1 for a in account_rows if a["has_data"]),
-        },
+    total_value = round(totals["current"] + (gold["current"] if has_gold else 0.0), 2)
+    total_invested = round(totals["invested"] + (gold["invested"] if has_gold else 0.0), 2)
+    total_gain = round(totals["gain"] + (gold["gain"] if has_gold else 0.0), 2)
+    if has_gold:
+        known_cost_base = round(known_cost_base + gold["priced_invested"], 2)
+    total_block = {
+        "value": total_value,
+        "invested": total_invested,
+        "gain": total_gain,
+        "gain_pct": _pct(total_gain, known_cost_base),
+        "unpriced": totals["unpriced"] + (gold["unpriced_count"] if has_gold else 0),
+        "accounts": sum(1 for a in account_rows if a["has_data"]),
+    }
+    if has_gold:
+        total_block.update({
+            "estimated_count": gold["estimated_count"],
+            "estimated_value": gold["estimated_value"],
+            "unpriced_gold_count": gold["unpriced_count"],
+            "gold_value": gold["current"],
+        })
+    result = {
+        "total": total_block,
         "as_of": {"latest": dated[-1] if dated else "", "oldest": dated[0] if dated else ""},
-        "people": _people(account_rows, totals["current"]),
+        "people": _people(account_rows, total_value, gold_rows=gold_rows if has_gold else None),
         "accounts": sorted(account_rows, key=lambda a: -a["value"]),
         "attention": _attention(account_rows, today),
         "bond_payout_window_days": BOND_PAYOUT_WINDOW_DAYS,
     }
+    if has_gold:
+        result["gold"] = gold
+    return result

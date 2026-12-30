@@ -147,16 +147,57 @@ def _record_values(raw, base=None):
     record_type = source.get("type")
     if record_type not in ("debit", "credit"):
         raise LedgerValidationError("type must be debit or credit")
-    cashback_mode = source.get("cashbackMode")
-    if cashback_mode not in ("fixed", "percent"):
-        raise LedgerValidationError("cashbackMode must be fixed or percent")
     cancelled = source.get("cancelled")
     if not isinstance(cancelled, bool):
         raise LedgerValidationError("cancelled must be true or false")
 
-    cashback = _money(source.get("cashback"), "cashback")
-    if cashback_mode == "percent" and cashback > 100:
-        raise LedgerValidationError("percent cashback cannot exceed 100")
+    if record_type == "credit":
+        # Repayment (credit) rows never accept new cashback or extra charges.
+        # On update, legacy stored values remain untouched when omitted or
+        # repeated unchanged in the patch; setting, changing, or clearing fails.
+        if base is None:
+            if "cashback" in raw and _money(raw["cashback"], "cashback") > 0:
+                raise LedgerValidationError("repayment (credit) rows cannot set or change cashback")
+            if "extraCharges" in raw and _money(raw["extraCharges"], "extraCharges") > 0:
+                raise LedgerValidationError("repayment (credit) rows cannot set or change extraCharges")
+            if "cashbackMode" in raw:
+                mode_raw = raw["cashbackMode"]
+                if mode_raw not in ("fixed", "percent"):
+                    raise LedgerValidationError("cashbackMode must be fixed or percent")
+                if mode_raw != "fixed":
+                    raise LedgerValidationError("repayment (credit) rows cannot set or change cashbackMode")
+            cashback_mode = RECORD_DEFAULTS["cashbackMode"]
+            cashback = RECORD_DEFAULTS["cashback"]
+            extra_charges = RECORD_DEFAULTS["extraCharges"]
+        else:
+            stored_mode = base.get("cashbackMode", RECORD_DEFAULTS["cashbackMode"])
+            stored_cb = base.get("cashback", RECORD_DEFAULTS["cashback"])
+            stored_extra = base.get("extraCharges", RECORD_DEFAULTS["extraCharges"])
+            if "cashback" in raw:
+                cb_raw = _money(raw["cashback"], "cashback")
+                if isinstance(stored_cb, bool) or cb_raw != stored_cb:
+                    raise LedgerValidationError("repayment (credit) rows cannot set or change cashback")
+            if "extraCharges" in raw:
+                ex_raw = _money(raw["extraCharges"], "extraCharges")
+                if isinstance(stored_extra, bool) or ex_raw != stored_extra:
+                    raise LedgerValidationError("repayment (credit) rows cannot set or change extraCharges")
+            if "cashbackMode" in raw:
+                mode_raw = raw["cashbackMode"]
+                if mode_raw not in ("fixed", "percent"):
+                    raise LedgerValidationError("cashbackMode must be fixed or percent")
+                if mode_raw != stored_mode:
+                    raise LedgerValidationError("repayment (credit) rows cannot set or change cashbackMode")
+            cashback_mode = stored_mode
+            cashback = stored_cb
+            extra_charges = stored_extra
+    else:
+        cashback_mode = source.get("cashbackMode")
+        if cashback_mode not in ("fixed", "percent"):
+            raise LedgerValidationError("cashbackMode must be fixed or percent")
+        cashback = _money(source.get("cashback"), "cashback")
+        if cashback_mode == "percent" and cashback > 100:
+            raise LedgerValidationError("percent cashback cannot exceed 100")
+        extra_charges = _money(source.get("extraCharges"), "extraCharges")
 
     return {
         "date": _date(source.get("date")),
@@ -165,7 +206,7 @@ def _record_values(raw, base=None):
         "amount": _money(source.get("amount"), "amount", positive=True),
         "cashbackMode": cashback_mode,
         "cashback": cashback,
-        "extraCharges": _money(source.get("extraCharges"), "extraCharges"),
+        "extraCharges": extra_charges,
         "cancelled": cancelled,
         "notes": _text(source.get("notes"), "notes", MAX_NOTES_LENGTH),
     }

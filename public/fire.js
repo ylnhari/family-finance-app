@@ -56,8 +56,8 @@
     /* With no chosen age the planner shows the earliest one. */
     if(!("targetAge" in settings.plan)&&!("targetAge" in settings.edits))delete inputs.targetAge;
     const saved={...settings.plan,...settings.edits};
-    return{inputs,household:{epf:saved.epf||0,nps:saved.nps||0},owners:fire.owners,hidden:hideValues,investingNow:Math.round(fire.mapping.cashInvestment),
-      spendGroups:fire.spendGroups,split:settings.retireSplit,notes:settings.potNotes,gold:settings.includeGold?fire.mapping.physicalGold:0};
+    return{inputs,household:{epf:saved.epf||0,nps:saved.nps||0,collegeCost:saved.collegeCost||0},sources:fire.sources,owners:fire.owners,hidden:hideValues,investingNow:Math.round(fire.mapping.cashInvestment),
+      spendGroups:fire.spendGroups,split:settings.retireSplit,notes:settings.potNotes,gold:settings.includeGold?fire.mapping.physicalGold:0,unpricedGoldCount:fire.mapping.unpricedGoldCount||0};
   }
   function renderPlanner(fire){
     el("planner-root").hidden=!fire.ready;

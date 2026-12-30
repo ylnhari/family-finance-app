@@ -45,9 +45,11 @@
       const box = el("div", "fx-figure", parent);
       return { box, label: el("p", "fx-label", box, label), value: el("p", "fx-value", box), note: el("p", "fx-note", box) };
     }
-    function line(parent, label, value, cls) {
+    function line(parent, label, value, cls, subLabel) {
       const row = el("div", "fx-line" + (cls ? " " + cls : ""), parent);
-      el("span", "", row, label);
+      const leftBox = el("div", "fx-line-label", row);
+      el("span", "", leftBox, label);
+      if (subLabel) el("small", "fx-source", leftBox, subLabel);
       el("strong", "", row, value);
       return row;
     }
@@ -161,8 +163,12 @@
     const edu = pot("education", "Child's education");
     const eduSave = figure(edu.figures, "Put aside per month");
     const eduThen = figure(edu.figures, "It will cost");
+    const eduSourceNote = el("p", "fx-source", edu.figures);
+    const schoolWarnNote = el("p", "fx-warn", edu.figures);
+    schoolWarnNote.hidden = true;
     const thisYear = () => Number(result.inputs.startMonth.slice(0, 4));
-    field(edu.inputs, "collegeCost", "College cost in today's money", ...used("collegeCost"), { step: 100000 });
+    field(edu.inputs, "collegeCost", "College cost in today's money (planner pot)", () => (state.household && "collegeCost" in state.household ? state.household.collegeCost : result.inputs.collegeCost) || 0,
+      value => { if (state.household) state.household.collegeCost = value; return { collegeCost: value }; }, { step: 100000 });
     field(edu.inputs, "childAge", "Child's age now", ...used("childAge"), { step: 0.5, max: 17 });
     field(edu.inputs, "collegeYear", "Year the money is needed", () => result.report.college.year,
       value => ({ collegeAge: result.inputs.childAge + Math.max(0, Math.min(40, value - thisYear())) }), { min: 2000, step: 1 });
@@ -203,8 +209,10 @@
     range("planAge", "Money must last to age", 75, 105, 1, String);
     range("successPct", "In how many of 100 futures", 50, 99, 1, String);
     const balances = el("div", "fx-fields", adjust);
-    field(balances, "epf", "EPF balance today", ...typed("epf"), { step: 10000 });
-    field(balances, "nps", "NPS balance today", ...typed("nps"), { step: 10000 });
+    field(balances, "epf", "EPF balance today (used if no Portfolio row)", ...typed("epf"), { step: 10000 });
+    const epfSourceNote = el("p", "fx-source", balances);
+    field(balances, "nps", "NPS balance today (used if no Portfolio row)", ...typed("nps"), { step: 10000 });
+    const npsSourceNote = el("p", "fx-source", balances);
     field(balances, "houseCost", "House build still to pay, today's money", ...used("houseCost"), { step: 100000 });
     field(balances, "emergencyMonths", "Emergency fund, months of spending", ...used("emergencyMonths"), { step: 1, max: 36 });
     const investNow = el("button", "fx-chip", adjust);
@@ -375,13 +383,36 @@
         el("strong", "", box, money(owner.value));
       });
       who.hidden = !(state.owners || []).length;
+      const src = state.sources || {};
+      const lockedSourceText = (info, label) => {
+        if (!info) return "";
+        if (info.source === "excluded") {
+          const names = (info.allRows || []).join(", ");
+          const whoList = (info.excludedOwners || []).join(", ");
+          const extra = info.typedIgnored ? `; typed ${money(info.typedValue)} not counted` : "";
+          return `Excluded (${whoList ? whoList + "'s " : ""}${names || label} row in Portfolio is left out — ${money(0)} counted${extra})`;
+        }
+        if (info.source === "portfolio") {
+          const names = (info.rows && info.rows.length ? info.rows : info.allRows || []).join(", ");
+          const excl = info.excludedOwners && info.excludedOwners.length ? `; ${info.excludedOwners.join(", ")} excluded` : "";
+          const extra = info.typedIgnored ? `; typed ${money(info.typedValue)} not counted` : "";
+          return `From Portfolio${names ? " (" + names + ")" : ""}${excl}${extra}`;
+        }
+        if (info.source === "typed") return `Typed in planner (no ${label} row in Portfolio)`;
+        return `No ${label} row in Portfolio or typed figure`;
+      };
       const gold = Math.min(state.gold || 0, inputs.investments);
       whereBox.replaceChildren();
       el("h3", "", whereBox, "Where it is");
-      [["Investments", inputs.investments - gold], ["Gold", gold], ["EPF", state.inputs.epf || 0], ["NPS", state.inputs.nps || 0]]
-        .filter(([, value]) => value > 0).forEach(([label, value]) => line(whereBox, label, money(value)));
+      [["Investments", inputs.investments - gold, ""],
+       ["Gold", gold, state.unpricedGoldCount ? `${state.unpricedGoldCount} unpriced row(s) not included` : ""],
+       ["EPF", state.inputs.epf || 0, lockedSourceText(src.epf, "EPF")],
+       ["NPS", state.inputs.nps || 0, lockedSourceText(src.nps, "NPS")]]
+        .filter(([, value]) => value > 0).forEach(([label, value, sub]) => line(whereBox, label, money(value), "", sub));
       const have = inputs.investments + (state.inputs.epf || 0) + (state.inputs.nps || 0);
       line(whereBox, "Total", money(have), "fx-strong");
+      epfSourceNote.textContent = "EPF: " + (lockedSourceText(src.epf, "EPF") || "Not set");
+      npsSourceNote.textContent = "NPS: " + (lockedSourceText(src.nps, "NPS") || "Not set");
       owedBox.replaceChildren();
       el("h3", "", owedBox, "What you owe");
       inputs.loans.forEach(loan => line(owedBox, loan.name, money(loan.balance)));
@@ -422,7 +453,37 @@
       eduSave.note.textContent = !c.cost ? "Add the cost below." : c.in > 0 ? `Out of what you invest, until ${c.year}.` : "The year has arrived.";
       eduThen.value.textContent = c.cost ? money(c.then) : "—";
       eduThen.note.textContent = c.cost ? `In ${c.year}, up from ${money(c.cost)} today.` : "";
+      const cSrc = src.college;
+      if (cSrc && cSrc.source === "goals") {
+        const gText = (cSrc.goals || []).map(g =>
+          g.loanAmount > 0
+            ? `${g.name}: ${money(g.amount)} cash share only (loan ${money(g.loanAmount)} excluded)`
+            : `${g.name}: ${money(g.amount)}`
+        ).join(", ");
+        const loanNote = cSrc.hasLoan ? " Only the cash share is counted when a goal has a loan." : "";
+        eduSourceNote.textContent = `College source: Goals (${gText})${cSrc.plannerIgnored ? `; planner Education pot (${money(cSrc.plannerValue)}) is saved but not counted.` : "."}${loanNote} You can change which goals count in Goals.`;
+      } else if (cSrc && cSrc.source === "planner") {
+        eduSourceNote.textContent = `College source: planner Education pot (${money(cSrc.value)}) — no matching entry in Goals.`;
+      } else {
+        eduSourceNote.textContent = "College source: none set (add an Education goal or a planner cost).";
+      }
+      const sSrc = src.school;
+      if (sSrc && sSrc.differs) {
+        const expWhere = sSrc.categories && sSrc.categories.length
+          ? `on the Expenses page (${sSrc.categories.join(", ")})`
+          : "on the Expenses page";
+        schoolWarnNote.hidden = false;
+        schoolWarnNote.textContent = `Warning: planner school fee (${money(sSrc.typedValue)}/yr) differs from Expenses (${money(sSrc.expensesYearly)}/yr, ${money(sSrc.expensesMonthly)}/mo). Using the planner figure; the Expenses row is not counted separately. Change the planner figure in "School fees a year, now" below, or change the Expenses figure ${expWhere}.`;
+      } else {
+        schoolWarnNote.hidden = true;
+        schoolWarnNote.textContent = "";
+      }
       edu.note.textContent = !c.cost ? "" : c.paidBefore ? "Paid before you stop, so it comes out of your savings on the way." : "Due after you stop, so it is kept on top of living money.";
+      if (sSrc && sSrc.source === "expenses") {
+        edu.note.textContent = [edu.note.textContent, `School fee source: Expenses (${money(sSrc.expensesYearly)}/yr, ${money(sSrc.expensesMonthly)}/mo).`].filter(Boolean).join("\n");
+      } else if (sSrc && sSrc.source === "planner" && !sSrc.differs) {
+        edu.note.textContent = [edu.note.textContent, `School fee source: planner (${money(sSrc.value)}/yr).`].filter(Boolean).join("\n");
+      }
       const med = r.medical;
       premium.value.textContent = med.floater + med.parents ? money(med.floater + med.parents) : "Not set";
       premium.note.textContent = med.floater + med.parents ? `About ${money(med.yearlyThen)} a year by age ${age}.` : "Add your premiums below.";

@@ -94,6 +94,80 @@ def position_totals(rows) -> dict:
             "gain": round(current - invested, 2), "unpriced": unpriced}
 
 
+def priced_cost_basis(rows) -> float:
+    """Sum of known cost basis only (excludes holdings carried at current value)."""
+    total = 0.0
+    for row in rows or []:
+        basis = cost_basis(row)
+        if basis is not None:
+            total += basis
+    return round(total, 2)
+
+
+def _pos_float(raw):
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, str) and not raw.strip():
+        return None
+    value = _to_float(raw)
+    return value if value > 0 else None
+
+
+def gold_totals(gold_rows) -> dict:
+    """Totals for physical gold rows from finances.json.
+
+    Mirrors public/finance-math.js computeGoldTotals():
+      - unpriced:  no positive perGramValue -> excluded from totals
+      - estimated: positive perGramValue, no positive purchasePrice ->
+                   counted at today's value with zero gain (estimate)
+      - priced:    positive perGramValue and purchasePrice -> real cost basis & gain
+    Return % uses known (priced) cost basis only so estimates never dilute returns.
+    """
+    priced_cur = priced_inv = estimated_cur = 0.0
+    priced_grams = estimated_grams = unpriced_grams = total_grams = 0.0
+    priced_count = estimated_count = unpriced_count = 0
+    for g in gold_rows or []:
+        if not isinstance(g, dict):
+            continue
+        grams = max(0.0, _to_float(g.get("grams")))
+        total_grams += grams
+        cur_rate = _pos_float(g.get("perGramValue"))
+        if cur_rate is None:
+            unpriced_count += 1
+            unpriced_grams += grams
+            continue
+        cur = grams * cur_rate
+        buy_rate = _pos_float(g.get("purchasePrice"))
+        if buy_rate is None:
+            estimated_count += 1
+            estimated_grams += grams
+            estimated_cur += cur
+        else:
+            priced_count += 1
+            priced_grams += grams
+            priced_cur += cur
+            priced_inv += grams * buy_rate
+    priced_gain = priced_cur - priced_inv
+    total_cur = priced_cur + estimated_cur
+    total_inv = priced_inv + estimated_cur
+    return {
+        "current": round(total_cur, 2),
+        "invested": round(total_inv, 2),
+        "gain": round(priced_gain, 2),
+        "priced_current": round(priced_cur, 2),
+        "priced_invested": round(priced_inv, 2),
+        "priced_grams": round(priced_grams, 3),
+        "priced_count": priced_count,
+        "estimated_value": round(estimated_cur, 2),
+        "estimated_grams": round(estimated_grams, 3),
+        "estimated_count": estimated_count,
+        "unpriced_grams": round(unpriced_grams, 3),
+        "unpriced_count": unpriced_count,
+        "total_grams": round(total_grams, 3),
+        "return_pct": round(priced_gain / priced_inv * 100, 2) if priced_inv > 0 else None,
+    }
+
+
 def parse_holdings_csv(path: Path) -> list:
     """Return [{symbol, isin, quantity, avg_price, last_price, value, pnl_pct}]."""
     with open(path, newline="", encoding="utf-8-sig") as f:
